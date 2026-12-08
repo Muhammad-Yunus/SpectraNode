@@ -1,0 +1,6 @@
+{
+  "name": "SpectraNode • Web DSP Analyzer",
+  "description": "Zero-backend, browser-native Web DSP & RTL-SDR visual node-based signal analyzer with WebUSB RTL2832U support, real-time FFT/waterfall, WBFM demodulation, and RDS decoding.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,639 @@
+import React, { useEffect, useRef } from 'react';
+import {
+  Activity,
+  AudioWaveform,
+  Crosshair,
+  Headphones,
+  Radio,
+  SlidersHorizontal,
+  Usb,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { DspNode, DspNodeParams, HardwareDiagnostics, RdsDecodedFrame } from '../../types/dsp';
+
+interface DspNodeCardProps {
+  node: DspNode;
+  selected: boolean;
+  highlighted: boolean;
+  centerFreqHz: number;
+  bandwidthHz: number;
+  centerOffsetHz: number;
+  isPlaying: boolean;
+  hardwareConnected: boolean;
+  hardwareDiagnostics: HardwareDiagnostics;
+  telemetryRef: React.MutableRefObject<{
+    iqConstellation: Float32Array;
+    rdsConstellation: Float32Array;
+    audioWaveform: Float32Array;
+    filterResponseDb: Float32Array;
+    fftDbm: Float32Array;
+    rds: RdsDecodedFrame;
+  }>;
+  rdsState: RdsDecodedFrame;
+  onSelect: (id: string) => void;
+  onDragStart: (e: React.MouseEvent, nodeId: string) => void;
+  onUpdateParams: (nodeId: string, patch: Partial<DspNodeParams>) => void;
+  onStartWire: (e: React.MouseEvent, nodeId: string, portId: string) => void;
+  onCompleteWire: (nodeId: string, portId: string) => void;
+  onDeleteNode: (nodeId: string) => void;
+}
+
+const CATEGORY_STYLES: Record<
+  DspNode['category'],
+  { border: string; headerBg: string; iconColor: string; portColor: string }
+> = {
+  source: {
+    border: '#93C5FD',
+    headerBg: '#DBEAFE',
+    iconColor: '#2563EB',
+    portColor: '#60A5FA',
+  },
+  filter: {
+    border: '#6EE7B7',
+    headerBg: '#D1FAE5',
+    iconColor: '#059669',
+    portColor: '#34D399',
+  },
+  dsp: {
+    border: '#C4B5FD',
+    headerBg: '#EDE9FE',
+    iconColor: '#7C3AED',
+    portColor: '#A78BFA',
+  },
+  decoder: {
+    border: '#FBCFE8',
+    headerBg: '#FCE7F3',
+    iconColor: '#DB2777',
+    portColor: '#F472B6',
+  },
+  sink: {
+    border: '#A5B4FC',
+    headerBg: '#E0E7FF',
+    iconColor: '#4F46E5',
+    portColor: '#818CF8',
+  },
+};
+
+function NodeHeaderIcon({ kind, color }: { kind: DspNode['kind']; color: string }) {
+  const props = { size: 14, strokeWidth: 2, color };
+  switch (kind) {
+    case 'rtl_source':
+      return <Usb {...props} />;
+    case 'dc_agc':
+      return <Crosshair {...props} />;
+    case 'freq_xlating_fir':
+      return <Activity {...props} />;
+    case 'wbfm_demod':
+      return <Headphones {...props} />;
+    case 'rds_decoder':
+      return <Radio {...props} />;
+    case 'audio_sink':
+      return <Volume2 {...props} />;
+    case 'fft_waterfall':
+      return <AudioWaveform {...props} />;
+    default:
+      return <SlidersHorizontal {...props} />;
+  }
+}
+
+function viridisRgb(t: number): [number, number, number] {
+  const x = Math.max(0, Math.min(1, t));
+  if (x < 0.25) {
+    const k = x / 0.25;
+    return [Math.round(15 + k * 25), Math.round(23 + k * 48), Math.round(42 + k * 90)];
+  }
+  if (x < 0.5) {
+    const k = (x - 0.25) / 0.25;
+    return [Math.round(40 - k * 10), Math.round(71 + k * 85), Math.round(132 + k * 20)];
+  }
+  if (x < 0.78) {
+    const k = (x - 0.5) / 0.28;
+    return [Math.round(30 + k * 150), Math.round(156 + k * 55), Math.round(152 - k * 82)];
+  }
+  const k = (x - 0.78) / 0.22;
+  return [Math.round(180 + k * 70), Math.round(211 + k * 32), Math.round(70 - k * 38)];
+}
+
+export const DspNodeCard: React.FC<DspNodeCardProps> = ({
+  node,
+  selected,
+  highlighted,
+  centerFreqHz,
+  bandwidthHz,
+  centerOffsetHz,
+  isPlaying,
+  hardwareConnected,
+  hardwareDiagnostics,
+  telemetryRef,
+  rdsState,
+  onSelect,
+  onDragStart,
+  onUpdateParams,
+  onStartWire,
+  onCompleteWire,
+  onDeleteNode,
+}) => {
+  const theme = CATEGORY_STYLES[node.category];
+  const scopeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const waterfallCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    let rafId = 0;
+
+    const renderScope = () => {
+      const canvas = scopeCanvasRef.current;
+      if (canvas) {
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const w = canvas.width;
+          const h = canvas.height;
+          ctx.fillStyle = '#0F172A';
+          ctx.fillRect(0, 0, w, h);
+
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(w / 2, 0);
+          ctx.lineTo(w / 2, h);
+          ctx.moveTo(0, h / 2);
+          ctx.lineTo(w, h / 2);
+          ctx.stroke();
+
+          if (node.kind === 'freq_xlating_fir') {
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+            for (let gx = 1; gx < 4; gx++) {
+              ctx.beginPath();
+              ctx.moveTo((w * gx) / 4, 0);
+              ctx.lineTo((w * gx) / 4, h);
+              ctx.stroke();
+            }
+            const resp = telemetryRef.current.filterResponseDb;
+            const shiftPx = (centerOffsetHz / 250000) * (w * 0.4);
+            ctx.beginPath();
+            for (let i = 0; i < resp.length; i++) {
+              const x = (i / (resp.length - 1)) * w + shiftPx;
+              const normY = Math.max(0, Math.min(1, -resp[i] / 72));
+              const y = 8 + normY * (h - 14);
+              if (i === 0) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
+            }
+            ctx.strokeStyle = '#A78BFA';
+            ctx.lineWidth = 1.75;
+            ctx.stroke();
+
+            ctx.lineTo(w + Math.max(0, shiftPx), h);
+            ctx.lineTo(Math.min(0, shiftPx), h);
+            ctx.closePath();
+            const grad = ctx.createLinearGradient(0, 0, 0, h);
+            grad.addColorStop(0, 'rgba(139, 92, 246, 0.34)');
+            grad.addColorStop(1, 'rgba(139, 92, 246, 0.04)');
+            ctx.fillStyle = grad;
+            ctx.fill();
+          } else if (!hardwareConnected || !isPlaying) {
+            // Honest standby state when hardware is not streaming
+            ctx.fillStyle = 'rgba(148, 163, 184, 0.72)';
+            ctx.font = '500 9px "JetBrains Mono", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText(
+              hardwareConnected ? 'PAUSED' : 'NO IQ',
+              w / 2,
+              h / 2 + 3
+            );
+          } else if (node.kind === 'rtl_source') {
+            const pts = telemetryRef.current.iqConstellation;
+            for (let i = 0; i < pts.length; i += 2) {
+              const px = w * 0.5 + pts[i] * (w * 0.42);
+              const py = h * 0.5 - pts[i + 1] * (h * 0.42);
+              ctx.fillStyle =
+                i % 4 === 0 ? 'rgba(56, 189, 248, 0.85)' : 'rgba(96, 165, 250, 0.55)';
+              ctx.fillRect(px - 1, py - 1, 2.2, 2.2);
+            }
+          } else if (node.kind === 'rds_decoder') {
+            const pts = telemetryRef.current.rdsConstellation;
+            for (let i = 0; i < pts.length; i += 2) {
+              const px = w * 0.5 + pts[i] * (w * 0.45);
+              const py = h * 0.5 - pts[i + 1] * (h * 0.45);
+              ctx.fillStyle = 'rgba(56, 189, 248, 0.78)';
+              ctx.fillRect(px - 1, py - 1, 2, 2);
+            }
+          } else if (node.kind === 'audio_sink') {
+            const wave = telemetryRef.current.audioWaveform;
+            ctx.beginPath();
+            for (let i = 0; i < wave.length; i++) {
+              const x = (i / (wave.length - 1)) * w;
+              const y = h * 0.5 - wave[i] * (h * 0.38);
+              if (i === 0) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
+            }
+            ctx.strokeStyle = '#60A5FA';
+            ctx.lineWidth = 1.25;
+            ctx.stroke();
+          } else if (node.kind === 'fft_waterfall') {
+            const fft = telemetryRef.current.fftDbm;
+            ctx.beginPath();
+            const startBin = 768;
+            const endBin = 1280;
+            const span = endBin - startBin;
+            for (let i = 0; i < span; i++) {
+              const x = (i / (span - 1)) * w;
+              const db = fft[startBin + i];
+              const norm = Math.max(0, Math.min(1, (db + 100) / 80));
+              const y = h - 4 - norm * (h - 10);
+              if (i === 0) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
+            }
+            ctx.strokeStyle = '#38BDF8';
+            ctx.lineWidth = 1.15;
+            ctx.stroke();
+            ctx.lineTo(w, h);
+            ctx.lineTo(0, h);
+            ctx.closePath();
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+            ctx.fill();
+          }
+        }
+      }
+
+      if (
+        node.kind === 'fft_waterfall' &&
+        waterfallCanvasRef.current &&
+        hardwareConnected &&
+        isPlaying
+      ) {
+        const wf = waterfallCanvasRef.current;
+        const wctx = wf.getContext('2d');
+        if (wctx) {
+          const w = wf.width;
+          const h = wf.height;
+          wctx.drawImage(wf, 0, 0, w, h - 1, 0, 1, w, h - 1);
+          const fft = telemetryRef.current.fftDbm;
+          const rowImg = wctx.createImageData(w, 1);
+          const startBin = 768;
+          const span = 512;
+          for (let x = 0; x < w; x++) {
+            const bin = startBin + Math.floor((x / w) * span);
+            const norm = (fft[bin] + 95) / 72;
+            const [r, g, b] = viridisRgb(norm);
+            const idx = x * 4;
+            rowImg.data[idx] = r;
+            rowImg.data[idx + 1] = g;
+            rowImg.data[idx + 2] = b;
+            rowImg.data[idx + 3] = 255;
+          }
+          wctx.putImageData(rowImg, 0, 0);
+        }
+      }
+
+      rafId = requestAnimationFrame(renderScope);
+    };
+
+    rafId = requestAnimationFrame(renderScope);
+    return () => cancelAnimationFrame(rafId);
+  }, [node.kind, isPlaying, hardwareConnected, centerOffsetHz, telemetryRef]);
+
+  const freqMhzStr = (centerFreqHz / 1e6).toFixed(3);
+  const bwKhz = Math.round((node.params.bandwidthHz ?? bandwidthHz) / 1000);
+  const offsetKhz = (centerOffsetHz / 1000).toFixed(1);
+  const agcVal = node.params.agcLevel ?? 54;
+  const volVal = node.params.volume ?? 65;
+  const demodOn = Boolean(node.params.demodEnabled);
+  const deEmph = node.params.deEmphasisUs ?? 75;
+  const stereo = node.params.stereoMode ?? true;
+
+  const inputPortTop =
+    node.kind === 'dc_agc' || node.kind === 'freq_xlating_fir' ? '56%' : '46%';
+  const outputPortTop =
+    node.kind === 'rtl_source'
+      ? '83%'
+      : node.kind === 'wbfm_demod'
+      ? '37%'
+      : node.kind === 'freq_xlating_fir'
+      ? '84%'
+      : '56%';
+
+  return (
+    <div
+      onMouseDown={(e) => {
+        e.stopPropagation();
+        onSelect(node.id);
+        onDragStart(e, node.id);
+      }}
+      style={{
+        left: node.x,
+        top: node.y,
+        width: node.width,
+        backgroundColor: 'rgba(255, 255, 255, 0.94)',
+        borderColor: selected ? theme.iconColor : highlighted ? '#F59E0B' : theme.border,
+        boxShadow: selected
+          ? `0 8px 28px rgba(15, 23, 42, 0.11), 0 0 0 2px ${theme.border}`
+          : '0 4px 20px rgba(15, 23, 42, 0.05)',
+      }}
+      className="group absolute select-none rounded-[14px] border-[1.5px] p-2.5 backdrop-blur-[8px] transition-shadow duration-150 cursor-grab active:cursor-grabbing"
+    >
+      {node.inputs.map((port) => (
+        <button
+          key={port.id}
+          type="button"
+          title={`Input: ${port.label}`}
+          onMouseDown={(e) => e.stopPropagation()}
+          onMouseUp={(e) => {
+            e.stopPropagation();
+            onCompleteWire(node.id, port.id);
+          }}
+          style={{ top: inputPortTop, borderColor: theme.portColor }}
+          className="absolute -left-[6px] -translate-y-1/2 w-[11px] h-[11px] rounded-full bg-white border-[2px] hover:scale-125 transition-transform z-20 cursor-crosshair"
+        />
+      ))}
+
+      {node.outputs.map((port) => (
+        <button
+          key={port.id}
+          type="button"
+          title={`Drag from ${port.label} to wire`}
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            onStartWire(e, node.id, port.id);
+          }}
+          style={{ top: outputPortTop, backgroundColor: theme.portColor }}
+          className="absolute -right-[6px] -translate-y-1/2 w-[11px] h-[11px] rounded-full border-[2px] border-white shadow-xs hover:scale-125 transition-transform z-20 cursor-crosshair"
+        />
+      ))}
+
+      <div
+        style={{ backgroundColor: theme.headerBg }}
+        className="flex items-center justify-between gap-1.5 rounded-[9px] px-2.5 py-1.5 mb-2.5"
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <NodeHeaderIcon kind={node.kind} color={theme.iconColor} />
+          <span className="text-[12px] font-semibold text-[#0F172A] truncate tracking-[-0.01em]">
+            {node.title}
+          </span>
+        </div>
+        {node.kind !== 'rtl_source' && (
+          <button
+            type="button"
+            title="Remove node"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onDeleteNode(node.id);
+            }}
+            className="opacity-0 group-hover:opacity-100 text-slate-400 hover:text-slate-700 transition-opacity p-0.5 rounded"
+          >
+            <X size={11} />
+          </button>
+        )}
+      </div>
+
+      {node.kind === 'rtl_source' && (
+        <div className="space-y-2">
+          <div className="flex items-start justify-between gap-2">
+            <div className="space-y-1 text-[11px] leading-tight">
+              <div className="flex items-center gap-1 text-[#334155] font-medium">
+                <Usb size={11} className={hardwareConnected ? 'text-emerald-600' : 'text-slate-400'} />
+                <span>
+                  {hardwareDiagnostics.state === 'connected'
+                    ? 'WebUSB Live'
+                    : hardwareDiagnostics.state === 'capture_file'
+                    ? 'IQ File (.cu8)'
+                    : 'WebUSB Idle'}
+                </span>
+              </div>
+              <div className="text-[#64748B] pt-1">IQ Output</div>
+              <div className="text-[12.5px] font-semibold text-[#0F172A] font-mono-tabular">
+                {freqMhzStr} MHz
+              </div>
+            </div>
+            <canvas
+              ref={scopeCanvasRef}
+              width={74}
+              height={64}
+              className="rounded-[8px] border border-slate-800/80 shrink-0"
+            />
+          </div>
+          <div className="flex items-center justify-end pr-1 pt-0.5">
+            <span className="text-[10.5px] font-medium text-[#475569]">IQ Out</span>
+          </div>
+        </div>
+      )}
+
+      {node.kind === 'dc_agc' && (
+        <div
+          className="flex items-center justify-between gap-2.5 py-1.5 px-0.5"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <input
+            type="range"
+            min={10}
+            max={100}
+            value={agcVal}
+            onChange={(e) => onUpdateParams(node.id, { agcLevel: Number(e.target.value) })}
+            style={{
+              background: `linear-gradient(to right, #10B981 0%, #10B981 ${agcVal}%, #E2E8F0 ${agcVal}%, #E2E8F0 100%)`,
+            }}
+            className="dsp-slider-green flex-1 min-w-0"
+            aria-label="AGC Target Level"
+          />
+          <span className="text-[11px] font-medium text-[#475569] shrink-0 pr-1">Output</span>
+        </div>
+      )}
+
+      {node.kind === 'freq_xlating_fir' && (
+        <div className="space-y-2">
+          <canvas
+            ref={scopeCanvasRef}
+            width={204}
+            height={62}
+            className="w-full h-[62px] rounded-[8px] border border-slate-800/80 block"
+          />
+          <div className="space-y-1 text-[11px] px-0.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[#64748B]">Bandwidth</span>
+              <span className="font-semibold text-[#0F172A] font-mono-tabular">{bwKhz} kHz</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[#64748B]">Center Offset</span>
+              <span className="font-semibold text-[#0F172A] font-mono-tabular">
+                {Number(offsetKhz) > 0 ? `+${offsetKhz}` : offsetKhz} kHz
+              </span>
+            </div>
+            <div className="flex items-center justify-end pt-0.5 pr-0.5">
+              <span className="text-[10.5px] font-medium text-[#475569]">Filtered IQ</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {node.kind === 'wbfm_demod' && (
+        <div className="space-y-2 text-[11px] px-0.5" onMouseDown={(e) => e.stopPropagation()}>
+          <div className="flex items-center justify-end pr-0.5">
+            <span className="text-[10.5px] font-medium text-[#475569]">Audio Baseband</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[#64748B]">Audio Demodulator</span>
+            <button
+              type="button"
+              onClick={() => onUpdateParams(node.id, { demodEnabled: !demodOn })}
+              className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors ${
+                demodOn
+                  ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-200'
+                  : 'text-[#0F172A] hover:bg-slate-100'
+              }`}
+            >
+              {demodOn ? 'On' : 'Off'}
+            </button>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[#64748B]">De-Emphasis</span>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateParams(node.id, { deEmphasisUs: deEmph === 75 ? 50 : 75 })
+              }
+              className="font-semibold text-[#0F172A] font-mono-tabular hover:text-blue-600 transition-colors"
+            >
+              {deEmph}µs
+            </button>
+          </div>
+          <div className="flex items-center justify-between pt-1">
+            <button
+              type="button"
+              onClick={() => onUpdateParams(node.id, { stereoMode: false })}
+              className="flex items-center gap-1.5 text-[#334155]"
+            >
+              <span
+                className={`w-8 h-4 rounded-full p-0.5 transition-colors flex items-center ${
+                  !stereo ? 'bg-blue-600 justify-end' : 'bg-slate-200 justify-start'
+                }`}
+              >
+                <span className="w-3 h-3 rounded-full bg-white shadow-xs" />
+              </span>
+              <span className={!stereo ? 'font-semibold text-[#0F172A]' : 'text-[#64748B]'}>
+                Mono
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onUpdateParams(node.id, { stereoMode: true })}
+              className="flex items-center gap-1.5 text-[#334155]"
+            >
+              <span className={stereo ? 'font-semibold text-[#0F172A]' : 'text-[#64748B]'}>
+                Stereo
+              </span>
+              <span
+                className={`w-8 h-4 rounded-full p-0.5 transition-colors flex items-center ${
+                  stereo ? 'bg-blue-600 justify-end' : 'bg-slate-200 justify-start'
+                }`}
+              >
+                <span className="w-3 h-3 rounded-full bg-white shadow-xs" />
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {node.kind === 'rds_decoder' && (
+        <div className="space-y-2">
+          <div className="bg-[#0F172A] rounded-[8px] px-2.5 py-2 font-mono-tabular text-[10px] leading-[1.35] text-slate-100 border border-slate-800/80">
+            <div className="truncate">
+              PS: {rdsState.ps} | PI: {rdsState.pi}
+            </div>
+            <div className="truncate text-sky-300">RT: {rdsState.rt}</div>
+          </div>
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <div className="space-y-1">
+              <div className="text-[10.5px] text-[#64748B]">57 kHz BPSK</div>
+              <div className="text-[11.5px] font-semibold text-[#0F172A] font-mono-tabular">
+                {freqMhzStr} MHz
+              </div>
+              <span
+                className={`inline-block px-2 py-0.5 rounded-[5px] text-[9.5px] font-bold tracking-wide ${
+                  rdsState.locked
+                    ? 'bg-[#DCFCE7] text-[#15803D]'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {rdsState.locked ? 'LOCKED' : hardwareConnected ? 'SEARCH' : 'IDLE'}
+              </span>
+            </div>
+            <canvas
+              ref={scopeCanvasRef}
+              width={58}
+              height={54}
+              className="rounded-[8px] border border-slate-800/80 shrink-0"
+            />
+          </div>
+        </div>
+      )}
+
+      {node.kind === 'audio_sink' && (
+        <div className="space-y-2" onMouseDown={(e) => e.stopPropagation()}>
+          <canvas
+            ref={scopeCanvasRef}
+            width={212}
+            height={50}
+            className="w-full h-[50px] rounded-[8px] border border-slate-800/80 block"
+          />
+          <div className="flex items-center gap-2 px-0.5">
+            <span className="text-[11px] text-[#475569] shrink-0">Volume</span>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={volVal}
+              onChange={(e) => onUpdateParams(node.id, { volume: Number(e.target.value) })}
+              style={{
+                background: `linear-gradient(to right, #6366F1 0%, #6366F1 ${volVal}%, #E2E8F0 ${volVal}%, #E2E8F0 100%)`,
+              }}
+              className="dsp-slider-indigo flex-1 min-w-0"
+              aria-label="Audio Volume"
+            />
+            <Volume2 size={13} className="text-slate-500 shrink-0" />
+          </div>
+          <div className="flex items-center justify-between text-[11px] px-0.5">
+            <span className="text-[#64748B]">Audio Sample Rate</span>
+            <span className="font-semibold text-[#0F172A] font-mono-tabular">48 kHz</span>
+          </div>
+        </div>
+      )}
+
+      {node.kind === 'fft_waterfall' && (
+        <div className="bg-[#0F172A] rounded-[8px] p-1 border border-slate-800/80 space-y-1">
+          <canvas
+            ref={scopeCanvasRef}
+            width={204}
+            height={46}
+            className="w-full h-[46px] rounded-[4px] block"
+          />
+          <canvas
+            ref={waterfallCanvasRef}
+            width={204}
+            height={50}
+            className="w-full h-[50px] rounded-[4px] block"
+          />
+        </div>
+      )}
+
+      {node.kind === 'squelch' && (
+        <div className="space-y-1.5 text-[11px] px-0.5" onMouseDown={(e) => e.stopPropagation()}>
+          <div className="flex items-center justify-between">
+            <span className="text-[#64748B]">Threshold</span>
+            <span className="font-semibold font-mono-tabular text-[#0F172A]">
+              {node.params.thresholdDb ?? -48} dBm
+            </span>
+          </div>
+          <input
+            type="range"
+            min={-95}
+            max={-15}
+            value={node.params.thresholdDb ?? -48}
+            onChange={(e) => onUpdateParams(node.id, { thresholdDb: Number(e.target.value) })}
+            className="dsp-slider-green w-full"
+          />
+        </div>
+      )}
+    </div>
+  );
+};
