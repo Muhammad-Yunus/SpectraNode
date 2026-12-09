@@ -223,6 +223,12 @@ export default function App() {
       const srcStatus: SignalOverviewRow['status'] =
         snrDb > 10 ? 'Locked' : snrDb > 3 ? 'Demodulating' : 'Weak';
 
+      const usbDiag = usbDriverRef.current?.isOpen()
+        ? usbDriverRef.current.getDiagnostics('connected')
+        : null;
+      const pllTag = usbDiag ? (usbDiag.pllLocked ? 'PLL Locked' : 'PLL Unlock') : 'Capture';
+      const adcTag = usbDiag?.adcSummary ? ` • ${usbDiag.adcSummary}` : '';
+
       setRdsState(rds);
       setOverviewRows([
         {
@@ -232,9 +238,9 @@ export default function App() {
           modulation: 'IQ Baseband',
           snrDb: Number(snrDb.toFixed(1)),
           status: srcStatus,
-          metadata: `SR ${(p.sampleRateHz / 1e6).toFixed(2)} MSPS • ${
-            rds.locked ? `PS: ${rds.ps} | PI: ${rds.pi}` : 'Live Bulk IQ'
-          }`,
+          metadata: rds.locked
+            ? `SR ${(p.sampleRateHz / 1e6).toFixed(2)} MSPS • PS: ${rds.ps} | PI: ${rds.pi}`
+            : `${(p.sampleRateHz / 1e6).toFixed(2)} MSPS • ${pllTag}${adcTag}`,
         },
         {
           id: 'row-fir',
@@ -311,6 +317,7 @@ export default function App() {
         if (now - lastUiSync > 200) {
           lastUiSync = now;
           updateLiveOverview(snap.snrDb, snap.rds);
+          setHardwareDiagnostics(usb.getDiagnostics('connected'));
         }
       });
       return () => {
@@ -359,7 +366,11 @@ export default function App() {
     }));
     dspRef.current?.rdsDecoder.reset();
     if (usbDriverRef.current?.isOpen()) {
-      void usbDriverRef.current.setCenterFreq(hz);
+      void usbDriverRef.current.setCenterFreq(hz).then(() => {
+        if (usbDriverRef.current?.isOpen()) {
+          setHardwareDiagnostics(usbDriverRef.current.getDiagnostics('connected'));
+        }
+      });
     }
   };
 

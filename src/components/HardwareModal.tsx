@@ -104,6 +104,28 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
                 </span>
               </div>
             )}
+            {diagnostics.state === 'connected' && (
+              <>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-500 font-medium">Tuner PLL Lock</span>
+                  <span
+                    className={`font-mono-tabular font-semibold ${
+                      diagnostics.pllLocked ? 'text-[#15803D]' : 'text-amber-700'
+                    }`}
+                  >
+                    {diagnostics.pllLocked ? 'Locked (VCO Synched)' : 'Unlocked / Checking'}
+                  </span>
+                </div>
+                {diagnostics.adcSummary && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500 font-medium">Raw 8-bit IQ ADC</span>
+                    <span className="font-mono-tabular text-[#0F172A]">
+                      {diagnostics.adcSummary}
+                    </span>
+                  </div>
+                )}
+              </>
+            )}
             <div className="flex items-center justify-between pt-1 border-t border-slate-200/70">
               <span className="text-slate-500 font-medium">
                 Crystal Frequency Correction (PPM)

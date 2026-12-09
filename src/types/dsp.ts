@@ -90,6 +90,8 @@ export interface HardwareDiagnostics {
   usbProductId?: number;
   endpointNumber?: number;
   ppmCorrection: number;
+  pllLocked?: boolean;
+  adcSummary?: string;
   captureFileName?: string;
   errorTitle?: string;
   errorDetail?: string;
