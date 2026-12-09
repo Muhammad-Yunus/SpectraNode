@@ -633,8 +633,8 @@ export class DspProcessor {
     );
 
     for (let b = 2; b < 2046; b++) {
-      // Skip residual 0 Hz DC bin leakage
-      if (Math.abs(b - 1024) <= 1) continue;
+      // Skip residual 0 Hz DC blocker skirt leakage
+      if (Math.abs(b - 1024) <= 4) continue;
       if (Math.abs(b - centerIdx) <= halfPassBins) {
         // 5-bin local average suppresses random Rayleigh noise spikes while preserving RF carriers
         const avg5 =

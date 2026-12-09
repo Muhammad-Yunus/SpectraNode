@@ -434,9 +434,6 @@ export default function App() {
           : w
       ),
     }));
-    if (usbDriverRef.current?.isOpen()) {
-      void usbDriverRef.current.setTunerBandwidth(bwHz);
-    }
   };
 
   const handleChangeOffset = (offsetHz: number) => {
@@ -500,9 +497,8 @@ export default function App() {
 
     dspRef.current?.rdsDecoder.reset();
     if (usbDriverRef.current?.isOpen()) {
-      void usbDriverRef.current.setCenterFreq(preset.centerFreqHz);
       void usbDriverRef.current.setSampleRate(preset.sampleRateHz);
-      void usbDriverRef.current.setTunerBandwidth(preset.bandwidthHz);
+      void usbDriverRef.current.setCenterFreq(preset.centerFreqHz);
     }
   };
 

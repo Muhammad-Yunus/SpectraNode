@@ -31,17 +31,8 @@
 
 ## Screenshots
 
-### Visual Node DSP Workspace & Telemetry Dock
+### Visual Node DSP Workspace & Live RTL2832U Telemetry
 ![SpectraNode Workspace](docs/app-workspace.png)
-
-<details>
-<summary>View Additional Screenshots (WebUSB Hardware Setup & Node Library)</summary>
-
-| WebUSB Hardware & Driver Interface | Interactive DSP Node Library |
-| :---: | :---: |
-| ![Hardware Setup](docs/hardware-webusb.png) | ![Node Library](docs/node-library.png) |
-
-</details>
 
 ---
 
@@ -50,9 +41,7 @@
 ```text
 rtl-sdr-node-web-dsp/
 ├── docs/                                # Application screenshots & documentation assets
-│   ├── app-workspace.png
-│   ├── hardware-webusb.png
-│   └── node-library.png
+│   └── app-workspace.png
 ├── src/
 │   ├── components/
 │   │   ├── canvas/
