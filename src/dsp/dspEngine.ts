@@ -86,7 +86,7 @@ export class Radix2FFT {
       const im = imag[shiftedIdx] * norm;
       const magSq = re * re + im * im + 1e-12;
       const dbfs = 10 * Math.log10(magSq);
-      outDbm[i] = Math.max(-115, Math.min(-10, dbfs - 14));
+      outDbm[i] = Math.max(-110, Math.min(-10, dbfs - 10));
     }
   }
 }
@@ -497,6 +497,7 @@ export class DspProcessor {
   private pilotPowerAcc = 0;
 
   // Working buffers
+  private readonly preAgcIq = new Float32Array(16384 * 2);
   private readonly workIq = new Float32Array(16384 * 2);
   private readonly decimatedIq = new Float32Array(4096 * 2);
   private readonly mpxBuf = new Float32Array(4096);
@@ -565,7 +566,7 @@ export class DspProcessor {
     const count = Math.min(numSamples, 16384);
     this.computeFirCoefficients(params.bandwidthHz, params.sampleRateHz);
 
-    // 1. Conditioning: DC Blocker + RMS AGC (if connected)
+    // 1. Conditioning: DC Blocker -> preAgcIq (for true RF spectrum) + RMS AGC -> workIq (for demod)
     if (params.agcConnected) {
       const targetRms = 0.18 + (params.agcLevel / 100) * 0.65;
       let powerAcc = 0;
@@ -583,6 +584,9 @@ export class DspProcessor {
         this.dcPrevOutI = dcI;
         this.dcPrevOutQ = dcQ;
 
+        this.preAgcIq[i * 2] = dcI;
+        this.preAgcIq[i * 2 + 1] = dcQ;
+
         const scaledI = dcI * this.agcGain;
         const scaledQ = dcQ * this.agcGain;
         this.workIq[i * 2] = scaledI;
@@ -595,31 +599,44 @@ export class DspProcessor {
       this.agcGain = this.agcGain * 0.88 + desiredGain * 0.12;
     } else {
       for (let i = 0; i < count * 2; i++) {
+        this.preAgcIq[i] = rawIq[i];
         this.workIq[i] = rawIq[i];
       }
     }
 
-    // 2. 2048-pt Hann-windowed FFT on raw/conditioned IQ
-    this.fft.computePowerSpectrumDbm(this.workIq, this.fftDbm);
+    // 2. 2048-pt Hann-windowed FFT on pre-AGC IQ so real carrier peaks & noise floor are unscaled
+    this.fft.computePowerSpectrumDbm(this.preAgcIq, this.fftDbm);
 
     let peakDbm = -110;
     let floorSum = 0;
+    let floorCount = 0;
     const centerIdx = 1024 + Math.round((params.centerOffsetHz / params.sampleRateHz) * 2048);
     const halfPassBins = Math.max(
       4,
       Math.round((params.bandwidthHz / 2 / params.sampleRateHz) * 2048)
     );
 
-    for (let b = 0; b < 2048; b++) {
-      const v = this.fftDbm[b];
+    for (let b = 2; b < 2046; b++) {
+      // Skip residual 0 Hz DC bin leakage
+      if (Math.abs(b - 1024) <= 1) continue;
       if (Math.abs(b - centerIdx) <= halfPassBins) {
-        if (v > peakDbm) peakDbm = v;
+        // 5-bin local average suppresses random Rayleigh noise spikes while preserving RF carriers
+        const avg5 =
+          (this.fftDbm[b - 2] +
+            this.fftDbm[b - 1] +
+            this.fftDbm[b] +
+            this.fftDbm[b + 1] +
+            this.fftDbm[b + 2]) *
+          0.2;
+        if (avg5 > peakDbm) peakDbm = avg5;
       } else {
-        floorSum += v;
+        floorSum += this.fftDbm[b];
+        floorCount++;
       }
     }
-    const noiseFloorDbm = floorSum / Math.max(1, 2048 - halfPassBins * 2);
-    const snrDb = Math.max(0, peakDbm - noiseFloorDbm);
+    const noiseFloorDbm = floorSum / Math.max(1, floorCount);
+    // Subtract ~2 dB 5-bin Rayleigh fluctuation margin so flat thermal noise reads ~0-1 dB
+    const snrDb = Math.max(0, peakDbm - noiseFloorDbm - 2.0);
 
     // Sample 128 real IQ constellation points from RTL-SDR stream
     const stepConst = Math.max(1, Math.floor(count / 128));

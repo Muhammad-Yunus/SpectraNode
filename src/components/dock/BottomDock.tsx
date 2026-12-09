@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AudioWaveform, BarChart2, ListFilter, RefreshCw, Usb, X } from 'lucide-react';
+import { AudioWaveform, BarChart2, ListFilter, Maximize2, RefreshCw, Usb, X } from 'lucide-react';
 import { SignalOverviewRow } from '../../types/dsp';
 
 interface BottomDockProps {
   centerFreqHz: number;
   sampleRateHz: number;
+  centerOffsetHz: number;
+  bandwidthHz: number;
   isPlaying: boolean;
   hardwareConnected: boolean;
   fftSmoothing: number;
@@ -15,6 +17,7 @@ interface BottomDockProps {
   overviewRows: SignalOverviewRow[];
   onRefreshOverview: () => void;
   onOpenHardwareModal: () => void;
+  onTuneFreqHz: (hz: number) => void;
 }
 
 function mapColor(t: number, palette: 'viridis' | 'plasma'): [number, number, number] {
@@ -50,6 +53,8 @@ function mapColor(t: number, palette: 'viridis' | 'plasma'): [number, number, nu
 export const BottomDock: React.FC<BottomDockProps> = ({
   centerFreqHz,
   sampleRateHz,
+  centerOffsetHz,
+  bandwidthHz,
   isPlaying,
   hardwareConnected,
   fftSmoothing,
@@ -58,9 +63,11 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   overviewRows,
   onRefreshOverview,
   onOpenHardwareModal,
+  onTuneFreqHz,
 }) => {
   const [showWaterfall, setShowWaterfall] = useState(true);
   const [showFftDbm, setShowFftDbm] = useState(true);
+  const [spanMode, setSpanMode] = useState<'full' | '500k'>('full');
   const [dockVisible, setDockVisible] = useState(true);
   const [hoverInfo, setHoverInfo] = useState<{ freqMhz: string; dbm: string } | null>(null);
 
@@ -68,11 +75,13 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   const waterfallCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const smoothedFftRef = useRef<Float32Array>(new Float32Array(2048).fill(-105));
 
+  const activeSpanHz = spanMode === 'full' ? sampleRateHz : Math.min(sampleRateHz, 500000);
+
   useEffect(() => {
     if (!dockVisible) return;
     let rafId = 0;
 
-    const spanRatio = Math.min(1, 500000 / sampleRateHz);
+    const spanRatio = Math.min(1, activeSpanHz / sampleRateHz);
     const startBin = Math.floor(1024 - 1024 * spanRatio);
     const endBin = Math.ceil(1024 + 1024 * spanRatio);
     const binCount = Math.max(64, endBin - startBin);
@@ -114,10 +123,33 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           }
 
           if (hardwareConnected) {
+            // Highlight active FIR demodulator passband
+            const passCenterRatio = 0.5 + centerOffsetHz / activeSpanHz;
+            const passWidthRatio = bandwidthHz / activeSpanHz;
+            const passLeft = (passCenterRatio - passWidthRatio * 0.5) * w;
+            const passWidth = Math.max(2, passWidthRatio * w);
+            const passCenter = passCenterRatio * w;
+            if (passLeft + passWidth >= 0 && passLeft <= w) {
+              ctx.fillStyle = 'rgba(56, 189, 248, 0.11)';
+              ctx.fillRect(passLeft, 0, passWidth, h);
+              ctx.save();
+              ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+              ctx.setLineDash([3, 3]);
+              ctx.beginPath();
+              ctx.moveTo(passCenter, 0);
+              ctx.lineTo(passCenter, h);
+              ctx.stroke();
+              ctx.restore();
+            }
+
             ctx.beginPath();
             for (let px = 0; px < w; px++) {
-              const bin = startBin + Math.floor((px / (w - 1)) * (binCount - 1));
-              const db = smooth[bin];
+              const b0 = startBin + Math.floor((px / w) * binCount);
+              const b1 = Math.min(endBin - 1, Math.max(b0, startBin + Math.floor(((px + 1) / w) * binCount) - 1));
+              let db = smooth[b0];
+              for (let b = b0 + 1; b <= b1; b++) {
+                if (smooth[b] > db) db = smooth[b];
+              }
               const norm = Math.max(0, Math.min(1, (db + 100) / 80));
               const y = h - 4 - norm * (h - 10);
               if (px === 0) ctx.moveTo(px, y);
@@ -148,8 +180,13 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           wctx.drawImage(wfCanvas, 0, 0, w, h - 1, 0, 1, w, h - 1);
           const rowImg = wctx.createImageData(w, 1);
           for (let px = 0; px < w; px++) {
-            const bin = startBin + Math.floor((px / (w - 1)) * (binCount - 1));
-            const norm = (smooth[bin] + 95) / 72;
+            const b0 = startBin + Math.floor((px / w) * binCount);
+            const b1 = Math.min(endBin - 1, Math.max(b0, startBin + Math.floor(((px + 1) / w) * binCount) - 1));
+            let db = smooth[b0];
+            for (let b = b0 + 1; b <= b1; b++) {
+              if (smooth[b] > db) db = smooth[b];
+            }
+            const norm = (db + 95) / 72;
             const [r, g, b] = mapColor(norm, waterfallPalette);
             const idx = px * 4;
             rowImg.data[idx] = r;
@@ -175,6 +212,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     fftSmoothing,
     waterfallPalette,
     sampleRateHz,
+    activeSpanHz,
+    centerOffsetHz,
+    bandwidthHz,
     telemetryRef,
   ]);
 
@@ -194,7 +234,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   }
 
   const centerMhz = centerFreqHz / 1e6;
-  const spanMhz = Math.min(sampleRateHz, 500000) / 1e6;
+  const spanMhz = activeSpanHz / 1e6;
   const xLabels = [
     (centerMhz - spanMhz * 0.45).toFixed(2),
     (centerMhz - spanMhz * 0.22).toFixed(2),
@@ -208,7 +248,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     const rect = e.currentTarget.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const freq = centerMhz - spanMhz / 2 + ratio * spanMhz;
-    const spanRatio = Math.min(1, 500000 / sampleRateHz);
+    const spanRatio = Math.min(1, activeSpanHz / sampleRateHz);
     const startBin = Math.floor(1024 - 1024 * spanRatio);
     const bin = Math.min(
       2047,
@@ -218,22 +258,42 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     setHoverInfo({ freqMhz: freq.toFixed(3), dbm: dbm.toFixed(1) });
   };
 
+  const handleSpectrumClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!hardwareConnected) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const clickedHz = centerFreqHz - activeSpanHz / 2 + ratio * activeSpanHz;
+    const roundedHz = Math.max(24000000, Math.min(1766000000, Math.round(clickedHz / 10000) * 10000));
+    onTuneFreqHz(roundedHz);
+  };
+
   return (
     <section className="h-[192px] w-full bg-[#F1F5F9] border-t border-[#E2E8F0] px-3 py-2 grid grid-cols-12 gap-3 shrink-0 z-30">
       {/* Left Dock Card: FFT Spectrum & Live Waterfall */}
       <div className="col-span-6 bg-[#FFFFFF] rounded-[12px] border border-[#E2E8F0] shadow-[0_2px_10px_rgba(15,23,42,0.03)] px-3 py-2 flex flex-col min-h-0">
-        <div className="flex items-center justify-between pb-1.5 shrink-0">
-          <div className="flex items-center gap-2">
-            <AudioWaveform size={15} className="text-slate-600" />
-            <h2 className="text-[12.5px] font-bold text-[#0F172A] tracking-[-0.01em]">
+        <div className="flex items-center justify-between pb-1.5 shrink-0 gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <AudioWaveform size={15} className="text-slate-600 shrink-0" />
+            <h2 className="text-[12.5px] font-bold text-[#0F172A] tracking-[-0.01em] whitespace-nowrap">
               FFT Spectrum & Live Waterfall
             </h2>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSpanMode((m) => (m === 'full' ? '500k' : 'full'))}
+              title="Toggle Full Sample Rate Span vs 500 kHz Zoom"
+              className="h-[22px] px-2 rounded-[6px] border bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A] text-[10.5px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap hover:bg-slate-100"
+            >
+              <Maximize2 size={10} />
+              <span>
+                {spanMode === 'full' ? `Span ${(sampleRateHz / 1e6).toFixed(1)} MHz` : 'Span 500 kHz'}
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => setShowWaterfall((v) => !v)}
-              className={`h-[22px] px-2 rounded-[6px] border text-[10.5px] font-medium flex items-center gap-1 transition-colors ${
+              className={`h-[22px] px-2 rounded-[6px] border text-[10.5px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap ${
                 showWaterfall
                   ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
                   : 'bg-white border-slate-200 text-slate-400'
@@ -245,7 +305,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             <button
               type="button"
               onClick={() => setShowFftDbm((v) => !v)}
-              className={`h-[22px] px-2 rounded-[6px] border text-[10.5px] font-medium flex items-center gap-1 transition-colors ${
+              className={`h-[22px] px-2 rounded-[6px] border text-[10.5px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap ${
                 showFftDbm
                   ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
                   : 'bg-white border-slate-200 text-slate-400'
@@ -302,6 +362,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   height={66}
                   onMouseMove={handleSpectrumHover}
                   onMouseLeave={() => setHoverInfo(null)}
+                  onClick={handleSpectrumClick}
+                  title="Click any RF peak to tune center frequency"
                   className="w-full flex-1 min-h-0 cursor-crosshair block"
                 />
                 <div className="flex items-center justify-between px-4 pt-0.5 text-[9.5px] font-mono-tabular text-slate-300 shrink-0">

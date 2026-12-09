@@ -724,6 +724,8 @@ export default function App() {
       <BottomDock
         centerFreqHz={graph.centerFreqHz}
         sampleRateHz={graph.sampleRateHz}
+        centerOffsetHz={graph.centerOffsetHz}
+        bandwidthHz={graph.bandwidthHz}
         isPlaying={isPlaying}
         hardwareConnected={hardwareDiagnostics.connected}
         fftSmoothing={fftSmoothing}
@@ -738,6 +740,10 @@ export default function App() {
           }
         }}
         onOpenHardwareModal={() => setHardwareModalOpen(true)}
+        onTuneFreqHz={(hz) => {
+          handleChangeFreqHz(hz);
+          handleChangeOffset(0);
+        }}
       />
 
       <HardwareModal

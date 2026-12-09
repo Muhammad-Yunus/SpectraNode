@@ -232,16 +232,18 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
           } else if (node.kind === 'fft_waterfall') {
             const fft = telemetryRef.current.fftDbm;
             ctx.beginPath();
-            const startBin = 768;
-            const endBin = 1280;
-            const span = endBin - startBin;
-            for (let i = 0; i < span; i++) {
-              const x = (i / (span - 1)) * w;
-              const db = fft[startBin + i];
+            const totalBins = fft.length;
+            for (let px = 0; px < w; px++) {
+              const b0 = Math.floor((px / w) * totalBins);
+              const b1 = Math.min(totalBins - 1, Math.max(b0, Math.floor(((px + 1) / w) * totalBins) - 1));
+              let db = fft[b0];
+              for (let b = b0 + 1; b <= b1; b++) {
+                if (fft[b] > db) db = fft[b];
+              }
               const norm = Math.max(0, Math.min(1, (db + 100) / 80));
               const y = h - 4 - norm * (h - 10);
-              if (i === 0) ctx.moveTo(x, y);
-              else ctx.lineTo(x, y);
+              if (px === 0) ctx.moveTo(px, y);
+              else ctx.lineTo(px, y);
             }
             ctx.strokeStyle = '#38BDF8';
             ctx.lineWidth = 1.15;
@@ -269,11 +271,15 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
           wctx.drawImage(wf, 0, 0, w, h - 1, 0, 1, w, h - 1);
           const fft = telemetryRef.current.fftDbm;
           const rowImg = wctx.createImageData(w, 1);
-          const startBin = 768;
-          const span = 512;
+          const totalBins = fft.length;
           for (let x = 0; x < w; x++) {
-            const bin = startBin + Math.floor((x / w) * span);
-            const norm = (fft[bin] + 95) / 72;
+            const b0 = Math.floor((x / w) * totalBins);
+            const b1 = Math.min(totalBins - 1, Math.max(b0, Math.floor(((x + 1) / w) * totalBins) - 1));
+            let db = fft[b0];
+            for (let b = b0 + 1; b <= b1; b++) {
+              if (fft[b] > db) db = fft[b];
+            }
+            const norm = (db + 95) / 72;
             const [r, g, b] = viridisRgb(norm);
             const idx = x * 4;
             rowImg.data[idx] = r;
