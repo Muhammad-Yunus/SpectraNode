@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_GRAPH_CONFIG } from './data/defaultGraph';
+import { analyzeDspDag, isPathPassingThroughKind } from './dsp/dagValidator';
 import { DspProcessor, DspRunParams } from './dsp/dspEngine';
 import { RtlSdrWebUsbDriver } from './hardware/rtlsdrWebUsb';
 import {
@@ -23,13 +24,19 @@ function cloneDefaultGraph(): DspGraphConfig {
   return JSON.parse(JSON.stringify(DEFAULT_GRAPH_CONFIG)) as DspGraphConfig;
 }
 
-function isReachable(wires: DspWire[], startId: string, targetId: string): boolean {
+function isReachable(
+  wires: DspWire[],
+  startId: string,
+  targetId: string,
+  invalidWireIds?: Set<string>
+): boolean {
   if (startId === targetId) return true;
   const visited = new Set<string>([startId]);
   const queue = [startId];
   while (queue.length > 0) {
     const cur = queue.shift()!;
     for (const w of wires) {
+      if (invalidWireIds?.has(w.id)) continue;
       if (w.sourceNodeId === cur && !visited.has(w.targetNodeId)) {
         if (w.targetNodeId === targetId) return true;
         visited.add(w.targetNodeId);
@@ -100,7 +107,11 @@ export default function App() {
   });
 
   const [rdsState, setRdsState] = useState<RdsDecodedFrame>(IDLE_RDS);
+  const [recordedBytes, setRecordedBytes] = useState(0);
   const lastSnrRef = useRef(0);
+
+  // Directed Acyclic Graph structural & port signal-type analysis
+  const dagAnalysis = useMemo(() => analyzeDspDag(graph), [graph]);
 
   const buildIdleOverview = useCallback(
     (g: DspGraphConfig): SignalOverviewRow[] => {
@@ -145,6 +156,7 @@ export default function App() {
 
   // Mirror graph topology & parameters for real-time DSP callback
   const latestParamsRef = useRef<DspRunParams & { isPlaying: boolean }>({
+    dagCanRun: true,
     centerFreqHz: graph.centerFreqHz,
     sampleRateHz: graph.sampleRateHz,
     agcLevel: 54,
@@ -154,42 +166,114 @@ export default function App() {
     centerOffsetHz: graph.centerOffsetHz,
     squelchEnabled: false,
     squelchThresholdDb: -48,
-    wbfmConnected: true,
+    demodMode: 'wbfm',
     rdsConnected: true,
+    audioFilterConnected: false,
     audioSinkConnected: true,
     deEmphasisUs: 75,
     stereoMode: true,
+    nfmDeviationHz: 5000,
+    amAgcEnabled: true,
+    audioHpfHz: 300,
+    audioLpfHz: 3400,
+    audioGainDb: 0,
     demodEnabled: false,
     volume: 65,
+    iqRecorderConnected: false,
+    iqRecorderActive: false,
+    iqRecorderSource: 'agc',
     isPlaying: false,
   });
 
   useEffect(() => {
+    const { reachableFromSource, invalidWireIds } = dagAnalysis;
     const srcNode = graph.nodes.find((n) => n.kind === 'rtl_source');
-    const agcNode = graph.nodes.find((n) => n.kind === 'dc_agc');
-    const firNode = graph.nodes.find((n) => n.kind === 'freq_xlating_fir');
-    const squelchNode = graph.nodes.find((n) => n.kind === 'squelch');
-    const wbfmNode = graph.nodes.find((n) => n.kind === 'wbfm_demod');
-    const rdsNode = graph.nodes.find((n) => n.kind === 'rds_decoder');
-    const audioNode = graph.nodes.find((n) => n.kind === 'audio_sink');
+    const agcNode = graph.nodes.find(
+      (n) => n.kind === 'dc_agc' && reachableFromSource.has(n.id)
+    );
+    const firNode = graph.nodes.find(
+      (n) => n.kind === 'freq_xlating_fir' && reachableFromSource.has(n.id)
+    );
+    const squelchNode = graph.nodes.find(
+      (n) => n.kind === 'squelch' && reachableFromSource.has(n.id)
+    );
+    const rdsNode = graph.nodes.find(
+      (n) => n.kind === 'rds_decoder' && reachableFromSource.has(n.id)
+    );
+    const audioNode = graph.nodes.find(
+      (n) => n.kind === 'audio_sink' && reachableFromSource.has(n.id)
+    );
+    const audioFilterNode = graph.nodes.find(
+      (n) => n.kind === 'audio_filter' && reachableFromSource.has(n.id)
+    );
+    const iqRecorderNode = graph.nodes.find(
+      (n) => n.kind === 'iq_recorder' && reachableFromSource.has(n.id)
+    );
 
-    const srcId = srcNode?.id || 'node-rtl-source';
-    const agcConnected = Boolean(agcNode && isReachable(graph.wires, srcId, agcNode.id));
-    const firConnected = Boolean(firNode && isReachable(graph.wires, srcId, firNode.id));
-    const squelchConnected = Boolean(
-      squelchNode && isReachable(graph.wires, srcId, squelchNode.id)
+    const reachableDemods = graph.nodes.filter(
+      (n) =>
+        reachableFromSource.has(n.id) &&
+        (n.kind === 'wbfm_demod' || n.kind === 'nfm_demod' || n.kind === 'am_demod')
     );
-    const wbfmConnected = Boolean(
-      wbfmNode && firConnected && isReachable(graph.wires, firNode!.id, wbfmNode.id)
-    );
-    const rdsConnected = Boolean(
-      rdsNode && firConnected && isReachable(graph.wires, firNode!.id, rdsNode.id)
-    );
+    const activeDemodNode =
+      (audioNode
+        ? reachableDemods.find((d) =>
+            isReachable(graph.wires, d.id, audioNode.id, invalidWireIds)
+          )
+        : undefined) ?? reachableDemods[0];
+
+    const demodMode: DspRunParams['demodMode'] = !activeDemodNode
+      ? 'none'
+      : activeDemodNode.kind === 'nfm_demod'
+      ? 'nfm'
+      : activeDemodNode.kind === 'am_demod'
+      ? 'am'
+      : 'wbfm';
+
+    const agcConnected = Boolean(agcNode);
+    const firConnected = Boolean(firNode);
+    const squelchConnected = Boolean(squelchNode);
+    const rdsConnected = Boolean(rdsNode);
     const audioSinkConnected = Boolean(
-      audioNode && wbfmConnected && isReachable(graph.wires, wbfmNode!.id, audioNode.id)
+      audioNode &&
+        activeDemodNode &&
+        isReachable(graph.wires, activeDemodNode.id, audioNode.id, invalidWireIds)
     );
+    const audioFilterConnected = Boolean(
+      audioFilterNode &&
+        activeDemodNode &&
+        audioNode &&
+        isReachable(graph.wires, activeDemodNode.id, audioFilterNode.id, invalidWireIds) &&
+        isReachable(graph.wires, audioFilterNode.id, audioNode.id, invalidWireIds)
+    );
+
+    let iqRecorderSource: 'raw' | 'agc' | 'fir' = 'agc';
+    if (iqRecorderNode && srcNode) {
+      const incoming = graph.wires.find(
+        (w) => w.targetNodeId === iqRecorderNode.id && !invalidWireIds.has(w.id)
+      );
+      const driver = incoming ? graph.nodes.find((n) => n.id === incoming.sourceNodeId) : null;
+      if (driver?.kind === 'rtl_source') {
+        iqRecorderSource = 'raw';
+      } else if (
+        driver?.kind === 'freq_xlating_fir' ||
+        isPathPassingThroughKind(
+          graph.nodes,
+          graph.wires,
+          srcNode.id,
+          iqRecorderNode.id,
+          'freq_xlating_fir',
+          invalidWireIds
+        )
+      ) {
+        iqRecorderSource = 'fir';
+      } else {
+        iqRecorderSource = 'agc';
+      }
+    }
 
     latestParamsRef.current = {
+      dagCanRun: dagAnalysis.canRun,
       centerFreqHz: graph.centerFreqHz,
       sampleRateHz: graph.sampleRateHz,
       agcLevel: agcNode?.params.agcLevel ?? 54,
@@ -199,20 +283,29 @@ export default function App() {
       centerOffsetHz: firNode?.params.centerOffsetHz ?? graph.centerOffsetHz,
       squelchEnabled: squelchConnected,
       squelchThresholdDb: squelchNode?.params.thresholdDb ?? -48,
-      wbfmConnected,
+      demodMode,
       rdsConnected,
+      audioFilterConnected,
       audioSinkConnected,
-      deEmphasisUs: wbfmNode?.params.deEmphasisUs ?? 75,
-      stereoMode: wbfmNode?.params.stereoMode ?? true,
-      demodEnabled: Boolean(wbfmNode?.params.demodEnabled),
+      deEmphasisUs: activeDemodNode?.params.deEmphasisUs ?? 75,
+      stereoMode: activeDemodNode?.params.stereoMode ?? true,
+      nfmDeviationHz: activeDemodNode?.params.nfmDeviationHz ?? 5000,
+      amAgcEnabled: activeDemodNode?.params.amAgcEnabled ?? true,
+      audioHpfHz: audioFilterNode?.params.audioHpfHz ?? 300,
+      audioLpfHz: audioFilterNode?.params.audioLpfHz ?? 3400,
+      audioGainDb: audioFilterNode?.params.audioGainDb ?? 0,
+      demodEnabled: Boolean(activeDemodNode?.params.demodEnabled),
       volume: audioNode?.params.volume ?? 65,
+      iqRecorderConnected: Boolean(iqRecorderNode),
+      iqRecorderActive: Boolean(iqRecorderNode?.params.recordingEnabled),
+      iqRecorderSource,
       isPlaying,
     };
 
     if (!hardwareDiagnostics.connected) {
       setOverviewRows(buildIdleOverview(graph));
     }
-  }, [graph, isPlaying, hardwareDiagnostics.connected, buildIdleOverview]);
+  }, [graph, dagAnalysis, isPlaying, hardwareDiagnostics.connected, buildIdleOverview]);
 
   const updateLiveOverview = useCallback(
     (snrDb: number, rds: RdsDecodedFrame) => {
@@ -228,6 +321,15 @@ export default function App() {
         : null;
       const pllTag = usbDiag ? (usbDiag.pllLocked ? 'PLL Locked' : 'PLL Unlock') : 'Capture';
       const adcTag = usbDiag?.adcSummary ? ` • ${usbDiag.adcSummary}` : '';
+
+      const demodTitle =
+        p.demodMode === 'nfm'
+          ? 'NFM Demodulator'
+          : p.demodMode === 'am'
+          ? 'AM Demodulator'
+          : 'WBFM Demodulator';
+      const modLabel =
+        p.demodMode === 'nfm' ? 'NFM' : p.demodMode === 'am' ? 'AM' : 'WBFM';
 
       setRdsState(rds);
       setOverviewRows([
@@ -246,32 +348,43 @@ export default function App() {
           id: 'row-fir',
           nodeService: 'Freq Xlating FIR Filter',
           frequencyMhz: `${tunedMhz} MHz`,
-          modulation: 'WBFM',
+          modulation: modLabel,
           snrDb: Number((snrDb * 0.94).toFixed(1)),
-          status: p.firConnected ? 'Demodulating' : 'Bypassed',
-          metadata: p.firConnected
+          status: !p.dagCanRun ? 'Idle' : p.firConnected ? 'Demodulating' : 'Bypassed',
+          metadata: !p.dagCanRun
+            ? 'DAG error — resolve cycle or incompatible link'
+            : p.firConnected
             ? `BW ${(p.bandwidthHz / 1000).toFixed(0)} kHz • ${
                 rds.locked ? `RT: ${rds.rt}` : 'Searching 57 kHz RDS'
               }`
-            : 'Filter node unwired',
+            : 'Filter node unwired (wideband bypass)',
         },
         {
           id: 'row-wbfm',
-          nodeService: 'WBFM Demodulator',
+          nodeService: demodTitle,
           frequencyMhz: `${tunedMhz} MHz`,
-          modulation: 'WBFM',
-          snrDb: Number((p.demodEnabled && p.wbfmConnected ? snrDb * 0.9 : 0).toFixed(1)),
-          status: !p.wbfmConnected
-            ? 'Bypassed'
+          modulation: modLabel,
+          snrDb: Number(
+            (p.dagCanRun && p.demodEnabled && p.demodMode !== 'none' ? snrDb * 0.9 : 0).toFixed(1)
+          ),
+          status:
+            !p.dagCanRun || p.demodMode === 'none'
+              ? 'Bypassed'
+              : p.demodEnabled
+              ? snrDb > 5
+                ? 'Demodulating'
+                : 'Weak'
+              : 'Idle',
+          metadata: !p.dagCanRun
+            ? 'Halted by DAG validation error'
+            : p.demodMode === 'none'
+            ? 'No active demodulator in DAG'
             : p.demodEnabled
-            ? snrDb > 5
-              ? 'Demodulating'
-              : 'Weak'
-            : 'Idle',
-          metadata: !p.wbfmConnected
-            ? 'Demodulator unwired'
-            : p.demodEnabled
-            ? `${p.deEmphasisUs}µs • ${rds.stereoPilot ? 'Stereo Pilot Locked' : 'Mono Baseband'}`
+            ? p.demodMode === 'wbfm'
+              ? `${p.deEmphasisUs}µs • ${rds.stereoPilot ? 'Stereo Pilot Locked' : 'Mono Baseband'}`
+              : p.demodMode === 'nfm'
+              ? `±${(p.nfmDeviationHz / 1000).toFixed(1)} kHz dev • ${p.deEmphasisUs}µs`
+              : `Envelope AGC ${p.amAgcEnabled ? 'On' : 'Off'}`
             : `Audio Demodulator: Off (${p.deEmphasisUs}µs)`,
         },
       ]);
@@ -321,6 +434,7 @@ export default function App() {
         if (now - lastUiSync > 200) {
           lastUiSync = now;
           updateLiveOverview(snap.snrDb, snap.rds);
+          setRecordedBytes(dsp.getRecordedByteCount());
           if (usb.isOpen()) {
             setHardwareDiagnostics(usb.getDiagnostics('connected'));
           }
@@ -362,6 +476,7 @@ export default function App() {
         if (now - lastUiSync > 200) {
           lastUiSync = now;
           updateLiveOverview(snap.snrDb, snap.rds);
+          setRecordedBytes(dsp.getRecordedByteCount());
         }
       }, 33);
       return () => window.clearInterval(timer);
@@ -458,6 +573,18 @@ export default function App() {
     const srLabel = `${(preset.sampleRateHz / 1e6).toFixed(
       preset.sampleRateHz === 2400000 || preset.sampleRateHz === 1800000 ? 1 : 3
     )} MSPS IQ`;
+    const targetDemodKind: DspNode['kind'] =
+      preset.modulation === 'NFM'
+        ? 'nfm_demod'
+        : preset.modulation === 'AM'
+        ? 'am_demod'
+        : 'wbfm_demod';
+    const targetDemodTitle =
+      preset.modulation === 'NFM'
+        ? 'NFM Demodulator'
+        : preset.modulation === 'AM'
+        ? 'AM Demodulator'
+        : 'WBFM Demodulator';
 
     setGraph((prev) => ({
       ...prev,
@@ -482,10 +609,18 @@ export default function App() {
             params: { ...n.params, bandwidthHz: preset.bandwidthHz, centerOffsetHz: 0 },
           };
         }
-        if (n.kind === 'wbfm_demod') {
+        if (n.kind === 'wbfm_demod' || n.kind === 'nfm_demod' || n.kind === 'am_demod') {
           return {
             ...n,
-            params: { ...n.params, deEmphasisUs: preset.deEmphasisUs },
+            kind: targetDemodKind,
+            title: targetDemodTitle,
+            category: targetDemodKind === 'wbfm_demod' ? 'source' : 'dsp',
+            params: {
+              ...n.params,
+              deEmphasisUs: preset.deEmphasisUs,
+              nfmDeviationHz: n.params.nfmDeviationHz ?? 5000,
+              amAgcEnabled: n.params.amAgcEnabled ?? true,
+            },
           };
         }
         return n;
@@ -707,6 +842,24 @@ export default function App() {
     }
   };
 
+  const handleDownloadCu8 = useCallback(() => {
+    const blob = dspRef.current?.buildRecordedCu8Blob();
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `spectranode-${(graph.centerFreqHz / 1e6).toFixed(3)}MHz-${Math.round(
+      graph.sampleRateHz / 1000
+    )}k.cu8`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [graph.centerFreqHz, graph.sampleRateHz]);
+
+  const handleClearCu8 = useCallback(() => {
+    dspRef.current?.clearRecordedCu8();
+    setRecordedBytes(0);
+  }, []);
+
   const selectedNode = graph.nodes.find((n) => n.id === selectedNodeId) || null;
 
   return (
@@ -750,6 +903,7 @@ export default function App() {
         <LeftRail
           activeTab={activeRailTab}
           selectedNode={selectedNode}
+          dagAnalysis={dagAnalysis}
           hardwareDiagnostics={hardwareDiagnostics}
           fftSmoothing={fftSmoothing}
           waterfallPalette={waterfallPalette}
@@ -775,11 +929,16 @@ export default function App() {
           selectedNodeId={selectedNodeId}
           searchQuery={searchQuery}
           centerFreqHz={graph.centerFreqHz}
+          sampleRateHz={graph.sampleRateHz}
           bandwidthHz={graph.bandwidthHz}
           centerOffsetHz={graph.centerOffsetHz}
           isPlaying={isPlaying}
           hardwareConnected={hardwareDiagnostics.connected}
           hardwareDiagnostics={hardwareDiagnostics}
+          dagAnalysis={dagAnalysis}
+          recordedBytes={recordedBytes}
+          onDownloadCu8={handleDownloadCu8}
+          onClearCu8={handleClearCu8}
           telemetryRef={telemetryRef}
           rdsState={rdsState}
           onSelectNode={setSelectedNodeId}

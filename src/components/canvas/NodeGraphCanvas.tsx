@@ -1,12 +1,23 @@
-import React, { useCallback, useRef, useState } from 'react';
-import { Minus, Plus } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  GitBranch,
+  Minus,
+  Plus,
+  X,
+} from 'lucide-react';
+import {
+  DagAnalysisResult,
   DspNode,
   DspNodeParams,
   DspWire,
   HardwareDiagnostics,
   RdsDecodedFrame,
 } from '../../types/dsp';
+import { validateWireConnection } from '../../dsp/dagValidator';
 import { DspNodeCard } from './DspNodeCard';
 
 interface NodeGraphCanvasProps {
@@ -18,11 +29,16 @@ interface NodeGraphCanvasProps {
   selectedNodeId: string | null;
   searchQuery: string;
   centerFreqHz: number;
+  sampleRateHz: number;
   bandwidthHz: number;
   centerOffsetHz: number;
   isPlaying: boolean;
   hardwareConnected: boolean;
   hardwareDiagnostics: HardwareDiagnostics;
+  dagAnalysis: DagAnalysisResult;
+  recordedBytes: number;
+  onDownloadCu8: () => void;
+  onClearCu8: () => void;
   telemetryRef: React.MutableRefObject<{
     iqConstellation: Float32Array;
     rdsConstellation: Float32Array;
@@ -55,9 +71,13 @@ const NODE_HEIGHT_EST: Record<DspNode['kind'], number> = {
   dc_agc: 86,
   freq_xlating_fir: 184,
   wbfm_demod: 162,
+  nfm_demod: 158,
+  am_demod: 156,
+  audio_filter: 146,
   rds_decoder: 166,
   audio_sink: 158,
   fft_waterfall: 162,
+  iq_recorder: 132,
   squelch: 100,
 };
 
@@ -70,7 +90,7 @@ function getPortCoords(node: DspNode, direction: 'in' | 'out'): { x: number; y: 
   const ratio =
     node.kind === 'rtl_source'
       ? 0.83
-      : node.kind === 'wbfm_demod'
+      : node.kind === 'wbfm_demod' || node.kind === 'nfm_demod' || node.kind === 'am_demod'
       ? 0.37
       : node.kind === 'freq_xlating_fir'
       ? 0.84
@@ -87,11 +107,16 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
   selectedNodeId,
   searchQuery,
   centerFreqHz,
+  sampleRateHz,
   bandwidthHz,
   centerOffsetHz,
   isPlaying,
   hardwareConnected,
   hardwareDiagnostics,
+  dagAnalysis,
+  recordedBytes,
+  onDownloadCu8,
+  onClearCu8,
   telemetryRef,
   rdsState,
   onSelectNode,
@@ -125,10 +150,19 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
     curX: number;
     curY: number;
   } | null>(null);
+  const [wireErrorToast, setWireErrorToast] = useState<string | null>(null);
+  const [dagPopoverOpen, setDagPopoverOpen] = useState(false);
+
+  useEffect(() => {
+    if (!wireErrorToast) return;
+    const t = window.setTimeout(() => setWireErrorToast(null), 4200);
+    return () => window.clearTimeout(t);
+  }, [wireErrorToast]);
 
   const handleCanvasMouseDown = (e: React.MouseEvent) => {
     if (e.button !== 0 && e.button !== 1) return;
     onSelectNode(null);
+    setDagPopoverOpen(false);
     setPanning({
       startMouseX: e.clientX,
       startMouseY: e.clientY,
@@ -174,30 +208,68 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
 
   const handleCompleteWire = useCallback(
     (targetNodeId: string, targetPortId: string) => {
-      if (!wiringFrom || wiringFrom.nodeId === targetNodeId) {
+      if (!wiringFrom) return;
+      if (wiringFrom.nodeId === targetNodeId) {
+        setWireErrorToast('Self-loop blocked: Cannot connect a node back to itself.');
         setWiringFrom(null);
         return;
       }
-      const alreadyExists = wires.some(
-        (w) =>
-          w.sourceNodeId === wiringFrom.nodeId &&
-          w.targetNodeId === targetNodeId &&
-          w.targetPortId === targetPortId
+
+      const check = validateWireConnection(
+        nodes,
+        wires,
+        wiringFrom.nodeId,
+        wiringFrom.portId,
+        targetNodeId,
+        targetPortId,
+        sampleRateHz,
+        bandwidthHz
       );
-      if (!alreadyExists) {
-        onAddWire({
-          sourceNodeId: wiringFrom.nodeId,
-          sourcePortId: wiringFrom.portId,
-          targetNodeId,
-          targetPortId,
-          badgeText: `${Math.round(bandwidthHz / 1000)} kHz`,
-          badgeTone: 'indigo',
-        });
+
+      if (!check.valid) {
+        setWireErrorToast(check.reason || 'Incompatible wire connection.');
+        setWiringFrom(null);
+        return;
       }
+
+      onAddWire({
+        sourceNodeId: wiringFrom.nodeId,
+        sourcePortId: wiringFrom.portId,
+        targetNodeId,
+        targetPortId,
+        badgeText: check.badgeText || `${Math.round(bandwidthHz / 1000)} kHz`,
+        badgeTone: check.badgeTone || 'indigo',
+      });
+      setWireErrorToast(null);
       setWiringFrom(null);
     },
-    [wiringFrom, wires, onAddWire, bandwidthHz]
+    [wiringFrom, nodes, wires, onAddWire, sampleRateHz, bandwidthHz]
   );
+
+  const inputCompatibilityMap = useMemo(() => {
+    if (!wiringFrom) return null;
+    const map = new Map<string, { active: boolean; valid: boolean; reason?: string }>();
+    for (const node of nodes) {
+      if (node.inputs.length === 0) continue;
+      const firstInput = node.inputs[0];
+      const check = validateWireConnection(
+        nodes,
+        wires,
+        wiringFrom.nodeId,
+        wiringFrom.portId,
+        node.id,
+        firstInput.id,
+        sampleRateHz,
+        bandwidthHz
+      );
+      map.set(node.id, {
+        active: true,
+        valid: check.valid,
+        reason: check.reason,
+      });
+    }
+    return map;
+  }, [wiringFrom, nodes, wires, sampleRateHz, bandwidthHz]);
 
   const handleMouseMove = (e: React.MouseEvent) => {
     if (draggingNode) {
@@ -278,12 +350,25 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
             >
               <path d="M0,0.8 L6,3.5 L0,6.2 Z" fill="#818CF8" />
             </marker>
+            <marker
+              id="wire-arrow-err"
+              markerWidth="7"
+              markerHeight="7"
+              refX="6"
+              refY="3.5"
+              orient="auto"
+            >
+              <path d="M0,0.8 L6,3.5 L0,6.2 Z" fill="#EF4444" />
+            </marker>
           </defs>
 
           {wires.map((wire) => {
             const src = nodes.find((n) => n.id === wire.sourceNodeId);
             const dst = nodes.find((n) => n.id === wire.targetNodeId);
             if (!src || !dst) return null;
+
+            const isInvalid = dagAnalysis.invalidWireIds.has(wire.id);
+            const wireIssue = dagAnalysis.issues.find((i) => i.wireId === wire.id);
 
             const p1 = getPortCoords(src, 'out');
             const p2 = getPortCoords(dst, 'in');
@@ -310,28 +395,35 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
                 <path
                   d={pathD}
                   fill="none"
-                  stroke="#818CF8"
-                  strokeWidth={2}
-                  strokeOpacity={0.85}
-                  markerEnd="url(#wire-arrow)"
+                  stroke={isInvalid ? '#EF4444' : '#818CF8'}
+                  strokeWidth={isInvalid ? 2.2 : 2}
+                  strokeOpacity={0.88}
+                  strokeDasharray={isInvalid ? '5 4' : undefined}
+                  markerEnd={isInvalid ? 'url(#wire-arrow-err)' : 'url(#wire-arrow)'}
                   className="transition-colors group-hover/wire:stroke-indigo-600"
                 />
                 <foreignObject
-                  x={midX - 48}
+                  x={midX - 54}
                   y={midY - 12}
-                  width={96}
+                  width={108}
                   height={24}
                   className="overflow-visible pointer-events-auto"
                 >
                   <div className="flex items-center justify-center w-full h-full">
                     <span
                       onDoubleClick={() => onDeleteWire(wire.id)}
-                      title="Double-click wire to disconnect"
+                      title={
+                        wireIssue
+                          ? `${wireIssue.message} (Double-click wire to remove)`
+                          : 'Double-click wire to disconnect'
+                      }
                       className={`inline-flex items-center px-2 py-[2px] rounded-full text-[10px] font-semibold border shadow-xs whitespace-nowrap cursor-pointer ${
-                        BADGE_TONES[wire.badgeTone]
+                        isInvalid
+                          ? 'bg-rose-50 text-rose-700 border-rose-300'
+                          : BADGE_TONES[wire.badgeTone]
                       }`}
                     >
-                      {wire.badgeText}
+                      {isInvalid ? 'Invalid Link' : wire.badgeText}
                     </span>
                   </div>
                 </foreignObject>
@@ -365,6 +457,11 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
               isPlaying={isPlaying}
               hardwareConnected={hardwareConnected}
               hardwareDiagnostics={hardwareDiagnostics}
+              dagIssues={dagAnalysis.nodeIssues[node.id]}
+              inputWireCompatibility={inputCompatibilityMap?.get(node.id)}
+              recordedBytes={recordedBytes}
+              onDownloadCu8={onDownloadCu8}
+              onClearCu8={onClearCu8}
               telemetryRef={telemetryRef}
               rdsState={rdsState}
               onSelect={onSelectNode}
@@ -377,6 +474,111 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
           ))}
         </div>
       </div>
+
+      {/* Top-Right Compact DAG Flow Validation Pill & Expandable Diagnostics */}
+      <div
+        onMouseDown={(e) => e.stopPropagation()}
+        className="absolute right-3.5 top-3 z-30 flex flex-col items-end gap-1.5"
+      >
+        <button
+          type="button"
+          onClick={() => setDagPopoverOpen((v) => !v)}
+          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] border text-[11px] font-semibold shadow-sm backdrop-blur-sm transition-colors cursor-pointer ${
+            dagAnalysis.status === 'error'
+              ? 'bg-rose-50/95 border-rose-300 text-rose-800 hover:bg-rose-100'
+              : dagAnalysis.status === 'warning'
+              ? 'bg-amber-50/95 border-amber-300 text-amber-800 hover:bg-amber-100'
+              : 'bg-white/95 border-[#E2E8F0] text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          {dagAnalysis.status === 'error' ? (
+            <AlertCircle size={13} className="text-rose-600" />
+          ) : dagAnalysis.status === 'warning' ? (
+            <AlertTriangle size={13} className="text-amber-600" />
+          ) : (
+            <CheckCircle2 size={13} className="text-emerald-600" />
+          )}
+          <span>
+            {dagAnalysis.status === 'error'
+              ? `DAG Blocked (${dagAnalysis.issues.filter((i) => i.severity === 'error').length})`
+              : dagAnalysis.status === 'warning'
+              ? `DAG Warning (${dagAnalysis.issues.length})`
+              : `DAG Valid (${dagAnalysis.reachableFromSource.size} active)`}
+          </span>
+          <ChevronDown
+            size={12}
+            className={`transition-transform ${dagPopoverOpen ? 'rotate-180' : ''}`}
+          />
+        </button>
+
+        {dagPopoverOpen && (
+          <div className="w-[310px] max-h-[260px] overflow-y-auto dsp-scroll rounded-[12px] bg-white/98 border border-[#E2E8F0] shadow-[0_12px_30px_rgba(15,23,42,0.14)] p-3 text-[11px] space-y-2">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
+              <span className="font-bold text-slate-800 flex items-center gap-1.5">
+                <GitBranch size={13} className="text-indigo-600" />
+                Directed Acyclic Graph Status
+              </span>
+              <span className="text-[10px] font-mono-tabular text-slate-500">
+                {dagAnalysis.topologicalOrder.length}/{nodes.length} topo
+              </span>
+            </div>
+
+            {dagAnalysis.issues.length === 0 ? (
+              <div className="p-2 rounded-[8px] bg-emerald-50 border border-emerald-200 text-emerald-800">
+                Acyclic signal flow verified. All port types (IQ / Audio) and upstream DSP stages
+                match runtime rules.
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {dagAnalysis.issues.map((issue) => (
+                  <div
+                    key={issue.id}
+                    onClick={() => issue.nodeId && onSelectNode(issue.nodeId)}
+                    className={`p-2 rounded-[8px] border cursor-pointer transition-colors ${
+                      issue.severity === 'error'
+                        ? 'bg-rose-50 border-rose-200 text-rose-800 hover:bg-rose-100/70'
+                        : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100/70'
+                    }`}
+                  >
+                    <div className="font-semibold text-[10.5px] flex items-center gap-1">
+                      {issue.severity === 'error' ? (
+                        <AlertCircle size={11} />
+                      ) : (
+                        <AlertTriangle size={11} />
+                      )}
+                      <span>{issue.code}</span>
+                    </div>
+                    <div className="text-[10.5px] mt-0.5 leading-snug">{issue.message}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="text-[10px] text-slate-400 pt-1 border-t border-slate-100">
+              Rules: IQ↔IQ, IQ→Demod→Audio, single-driver inputs, cycle-free topology. Double-click
+              any wire to disconnect.
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Top-Center Non-Blocking Wire Validation Toast */}
+      {wireErrorToast && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          className="absolute left-1/2 -translate-x-1/2 top-3 z-40 max-w-[460px] flex items-center gap-2 px-3 py-2 rounded-[10px] bg-rose-600 text-white shadow-[0_10px_24px_rgba(225,29,72,0.32)] text-[11.5px] font-medium"
+        >
+          <AlertCircle size={15} className="shrink-0" />
+          <span className="leading-snug">{wireErrorToast}</span>
+          <button
+            type="button"
+            onClick={() => setWireErrorToast(null)}
+            className="p-0.5 rounded hover:bg-rose-500 ml-1 shrink-0 cursor-pointer"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
 
       {/* Bottom-Left Floating Canvas Minimap & Zoom Control */}
       <div
@@ -422,7 +624,7 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
                   y1={s.y + 60}
                   x2={d.x}
                   y2={d.y + 60}
-                  stroke="#94A3B8"
+                  stroke={dagAnalysis.invalidWireIds.has(w.id) ? '#EF4444' : '#94A3B8'}
                   strokeWidth="8"
                 />
               );
@@ -468,3 +670,4 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
     </div>
   );
 };
+

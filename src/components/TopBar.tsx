@@ -361,21 +361,43 @@ export const TopBar: React.FC<TopBarProps> = ({
             <ChevronDown size={13} className="text-slate-500" />
           </button>
           {openMenu === 'presets' && (
-            <div className="absolute left-0 top-[36px] w-64 bg-white border border-[#E2E8F0] rounded-[10px] shadow-lg py-1.5 z-50">
-              {RF_PRESETS.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => {
-                    onSelectPreset(p);
-                    setOpenMenu(null);
-                  }}
-                  className="w-full text-left px-3 py-1.5 hover:bg-slate-50 transition-colors"
-                >
-                  <div className="text-[12px] font-semibold text-[#0F172A]">{p.name}</div>
-                  <div className="text-[10.5px] text-slate-500">{p.description}</div>
-                </button>
-              ))}
+            <div className="absolute left-0 top-[36px] w-72 max-h-[380px] overflow-y-auto dsp-scroll bg-white border border-[#E2E8F0] rounded-[10px] shadow-lg py-1.5 z-50">
+              {RF_PRESETS.map((p) => {
+                const isActive = Math.abs(centerFreqHz - p.centerFreqHz) < 500;
+                const modBadge =
+                  p.modulation === 'WBFM'
+                    ? 'bg-blue-50 text-blue-700 border-blue-200'
+                    : p.modulation === 'NFM'
+                    ? 'bg-violet-50 text-violet-700 border-violet-200'
+                    : 'bg-amber-50 text-amber-700 border-amber-200';
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectPreset(p);
+                      setOpenMenu(null);
+                    }}
+                    className={`w-full text-left px-3 py-1.5 transition-colors ${
+                      isActive ? 'bg-indigo-50/70' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12px] font-semibold text-[#0F172A] truncate">
+                        {p.name}
+                      </span>
+                      <span
+                        className={`px-1.5 py-[1px] rounded border text-[9.5px] font-semibold shrink-0 ${modBadge}`}
+                      >
+                        {p.modulation}
+                      </span>
+                    </div>
+                    <div className="text-[10.5px] text-slate-500 leading-snug">
+                      {p.description}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>

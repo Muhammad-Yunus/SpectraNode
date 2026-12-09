@@ -1,16 +1,28 @@
 import React, { useEffect, useRef } from 'react';
 import {
   Activity,
+  AlertCircle,
+  AlertTriangle,
   AudioWaveform,
   Crosshair,
+  Disc,
+  Download,
   Headphones,
   Radio,
   SlidersHorizontal,
+  Trash2,
   Usb,
   Volume2,
+  Waves,
   X,
 } from 'lucide-react';
-import { DspNode, DspNodeParams, HardwareDiagnostics, RdsDecodedFrame } from '../../types/dsp';
+import {
+  DagIssue,
+  DspNode,
+  DspNodeParams,
+  HardwareDiagnostics,
+  RdsDecodedFrame,
+} from '../../types/dsp';
 
 interface DspNodeCardProps {
   node: DspNode;
@@ -31,6 +43,11 @@ interface DspNodeCardProps {
     rds: RdsDecodedFrame;
   }>;
   rdsState: RdsDecodedFrame;
+  dagIssues?: DagIssue[];
+  inputWireCompatibility?: { active: boolean; valid: boolean; reason?: string };
+  recordedBytes?: number;
+  onDownloadCu8?: () => void;
+  onClearCu8?: () => void;
   onSelect: (id: string) => void;
   onDragStart: (e: React.MouseEvent, nodeId: string) => void;
   onUpdateParams: (nodeId: string, patch: Partial<DspNodeParams>) => void;
@@ -86,12 +103,20 @@ function NodeHeaderIcon({ kind, color }: { kind: DspNode['kind']; color: string 
       return <Activity {...props} />;
     case 'wbfm_demod':
       return <Headphones {...props} />;
+    case 'nfm_demod':
+      return <Radio {...props} />;
+    case 'am_demod':
+      return <Waves {...props} />;
+    case 'audio_filter':
+      return <SlidersHorizontal {...props} />;
     case 'rds_decoder':
       return <Radio {...props} />;
     case 'audio_sink':
       return <Volume2 {...props} />;
     case 'fft_waterfall':
       return <AudioWaveform {...props} />;
+    case 'iq_recorder':
+      return <Disc {...props} />;
     default:
       return <SlidersHorizontal {...props} />;
   }
@@ -127,6 +152,11 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
   hardwareDiagnostics,
   telemetryRef,
   rdsState,
+  dagIssues = [],
+  inputWireCompatibility,
+  recordedBytes = 0,
+  onDownloadCu8,
+  onClearCu8,
   onSelect,
   onDragStart,
   onUpdateParams,
@@ -318,6 +348,10 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
       ? '84%'
       : '56%';
 
+  const hasErrorIssue = dagIssues.some((i) => i.severity === 'error');
+  const hasWarnIssue = !hasErrorIssue && dagIssues.some((i) => i.severity === 'warning');
+  const issueTooltip = dagIssues.map((i) => i.message).join('\n');
+
   return (
     <div
       onMouseDown={(e) => {
@@ -330,33 +364,63 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
         top: node.y,
         width: node.width,
         backgroundColor: 'rgba(255, 255, 255, 0.94)',
-        borderColor: selected ? theme.iconColor : highlighted ? '#F59E0B' : theme.border,
+        borderColor: hasErrorIssue
+          ? '#EF4444'
+          : selected
+          ? theme.iconColor
+          : highlighted
+          ? '#F59E0B'
+          : hasWarnIssue
+          ? '#F59E0B'
+          : theme.border,
         boxShadow: selected
           ? `0 8px 28px rgba(15, 23, 42, 0.11), 0 0 0 2px ${theme.border}`
+          : hasErrorIssue
+          ? '0 4px 18px rgba(239, 68, 68, 0.14)'
           : '0 4px 20px rgba(15, 23, 42, 0.05)',
       }}
       className="group absolute select-none rounded-[14px] border-[1.5px] p-2.5 backdrop-blur-[8px] transition-shadow duration-150 cursor-grab active:cursor-grabbing"
     >
-      {node.inputs.map((port) => (
-        <button
-          key={port.id}
-          type="button"
-          title={`Input: ${port.label}`}
-          onMouseDown={(e) => e.stopPropagation()}
-          onMouseUp={(e) => {
-            e.stopPropagation();
-            onCompleteWire(node.id, port.id);
-          }}
-          style={{ top: inputPortTop, borderColor: theme.portColor }}
-          className="absolute -left-[6px] -translate-y-1/2 w-[11px] h-[11px] rounded-full bg-white border-[2px] hover:scale-125 transition-transform z-20 cursor-crosshair"
-        />
-      ))}
+      {node.inputs.map((port) => {
+        const accepts = (port.acceptsTypes ?? [port.signalType])
+          .map((t) => t.toUpperCase())
+          .join('/');
+        const wireActive = inputWireCompatibility?.active;
+        const wireValid = inputWireCompatibility?.valid;
+        const ringClass = wireActive
+          ? wireValid
+            ? 'scale-125 ring-4 ring-emerald-400/50 bg-emerald-50'
+            : 'opacity-65 ring-2 ring-rose-400/70 bg-rose-50'
+          : 'bg-white hover:scale-125';
+
+        return (
+          <button
+            key={port.id}
+            type="button"
+            title={
+              wireActive && inputWireCompatibility?.reason
+                ? inputWireCompatibility.reason
+                : `Input: ${port.label} (${accepts})`
+            }
+            onMouseDown={(e) => e.stopPropagation()}
+            onMouseUp={(e) => {
+              e.stopPropagation();
+              onCompleteWire(node.id, port.id);
+            }}
+            style={{
+              top: inputPortTop,
+              borderColor: wireActive ? (wireValid ? '#10B981' : '#EF4444') : theme.portColor,
+            }}
+            className={`absolute -left-[6px] -translate-y-1/2 w-[11px] h-[11px] rounded-full border-[2px] transition-transform z-20 cursor-crosshair ${ringClass}`}
+          />
+        );
+      })}
 
       {node.outputs.map((port) => (
         <button
           key={port.id}
           type="button"
-          title={`Drag from ${port.label} to wire`}
+          title={`Drag from ${port.label} (${port.signalType.toUpperCase()} Output) to wire`}
           onMouseDown={(e) => {
             e.stopPropagation();
             onStartWire(e, node.id, port.id);
@@ -376,20 +440,32 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
             {node.title}
           </span>
         </div>
-        {node.kind !== 'rtl_source' && (
-          <button
-            type="button"
-            title="Remove node"
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              onDeleteNode(node.id);
-            }}
-            className="opacity-0 group-hover:opacity-100 text-slate-400 hover:text-slate-700 transition-opacity p-0.5 rounded"
-          >
-            <X size={11} />
-          </button>
-        )}
+        <div className="flex items-center gap-1 shrink-0">
+          {hasErrorIssue && (
+            <span title={issueTooltip} className="text-rose-600 flex items-center">
+              <AlertCircle size={12} />
+            </span>
+          )}
+          {hasWarnIssue && (
+            <span title={issueTooltip} className="text-amber-600 flex items-center">
+              <AlertTriangle size={12} />
+            </span>
+          )}
+          {node.kind !== 'rtl_source' && (
+            <button
+              type="button"
+              title="Remove node"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onDeleteNode(node.id);
+              }}
+              className="opacity-0 group-hover:opacity-100 text-slate-400 hover:text-slate-700 transition-opacity p-0.5 rounded"
+            >
+              <X size={11} />
+            </button>
+          )}
+        </div>
       </div>
 
       {node.kind === 'rtl_source' && (
@@ -638,6 +714,198 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
             onChange={(e) => onUpdateParams(node.id, { thresholdDb: Number(e.target.value) })}
             className="dsp-slider-green w-full"
           />
+        </div>
+      )}
+
+      {node.kind === 'nfm_demod' && (
+        <div className="space-y-2 text-[11px] px-0.5" onMouseDown={(e) => e.stopPropagation()}>
+          <div className="flex items-center justify-end pr-0.5">
+            <span className="text-[10.5px] font-medium text-[#475569]">Audio Out</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[#64748B]">Audio Demodulator</span>
+            <button
+              type="button"
+              onClick={() => onUpdateParams(node.id, { demodEnabled: !demodOn })}
+              className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors ${
+                demodOn
+                  ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-200'
+                  : 'text-[#0F172A] hover:bg-slate-100'
+              }`}
+            >
+              {demodOn ? 'On' : 'Off'}
+            </button>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[#64748B]">FM Deviation</span>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateParams(node.id, {
+                  nfmDeviationHz: (node.params.nfmDeviationHz ?? 5000) === 5000 ? 2500 : 5000,
+                })
+              }
+              className="font-semibold text-[#0F172A] font-mono-tabular hover:text-violet-600 transition-colors"
+            >
+              ±{((node.params.nfmDeviationHz ?? 5000) / 1000).toFixed(1)} kHz
+            </button>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[#64748B]">De-Emphasis</span>
+            <button
+              type="button"
+              onClick={() => {
+                const next = deEmph === 75 ? 50 : deEmph === 50 ? 0 : 75;
+                onUpdateParams(node.id, { deEmphasisUs: next });
+              }}
+              className="font-semibold text-[#0F172A] font-mono-tabular hover:text-violet-600 transition-colors"
+            >
+              {deEmph === 0 ? 'Flat' : `${deEmph}µs`}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {node.kind === 'am_demod' && (
+        <div className="space-y-2 text-[11px] px-0.5" onMouseDown={(e) => e.stopPropagation()}>
+          <div className="flex items-center justify-end pr-0.5">
+            <span className="text-[10.5px] font-medium text-[#475569]">Audio Out</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[#64748B]">Audio Demodulator</span>
+            <button
+              type="button"
+              onClick={() => onUpdateParams(node.id, { demodEnabled: !demodOn })}
+              className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors ${
+                demodOn
+                  ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-200'
+                  : 'text-[#0F172A] hover:bg-slate-100'
+              }`}
+            >
+              {demodOn ? 'On' : 'Off'}
+            </button>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[#64748B]">Carrier AGC</span>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateParams(node.id, {
+                  amAgcEnabled: !(node.params.amAgcEnabled ?? true),
+                })
+              }
+              className={`px-2 py-0.5 rounded text-[10.5px] font-semibold ${
+                node.params.amAgcEnabled ?? true
+                  ? 'bg-violet-100 text-violet-700'
+                  : 'bg-slate-100 text-slate-600'
+              }`}
+            >
+              {node.params.amAgcEnabled ?? true ? 'On' : 'Off'}
+            </button>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[#64748B]">Detector</span>
+            <span className="font-mono-tabular font-semibold text-[#0F172A]">Envelope</span>
+          </div>
+        </div>
+      )}
+
+      {node.kind === 'audio_filter' && (
+        <div className="space-y-2 text-[11px] px-0.5" onMouseDown={(e) => e.stopPropagation()}>
+          <div className="flex items-center justify-between">
+            <span className="text-[#64748B]">High-Pass</span>
+            <button
+              type="button"
+              onClick={() => {
+                const cur = node.params.audioHpfHz ?? 300;
+                const next = cur === 300 ? 100 : cur === 100 ? 0 : 300;
+                onUpdateParams(node.id, { audioHpfHz: next });
+              }}
+              className="font-semibold text-[#0F172A] font-mono-tabular hover:text-emerald-700"
+            >
+              {(node.params.audioHpfHz ?? 300) === 0
+                ? 'Bypass'
+                : `${node.params.audioHpfHz ?? 300} Hz`}
+            </button>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[#64748B]">Low-Pass</span>
+            <button
+              type="button"
+              onClick={() => {
+                const cur = node.params.audioLpfHz ?? 3400;
+                const next = cur === 3400 ? 8000 : cur === 8000 ? 15000 : 3400;
+                onUpdateParams(node.id, { audioLpfHz: next });
+              }}
+              className="font-semibold text-[#0F172A] font-mono-tabular hover:text-emerald-700"
+            >
+              {((node.params.audioLpfHz ?? 3400) / 1000).toFixed(1)} kHz
+            </button>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-[#64748B] shrink-0">Trim</span>
+            <input
+              type="range"
+              min={-12}
+              max={12}
+              value={node.params.audioGainDb ?? 0}
+              onChange={(e) => onUpdateParams(node.id, { audioGainDb: Number(e.target.value) })}
+              className="dsp-slider-green flex-1 min-w-0"
+              aria-label="Audio Filter Gain dB"
+            />
+            <span className="font-mono-tabular font-semibold text-[#0F172A] w-10 text-right">
+              {(node.params.audioGainDb ?? 0) > 0
+                ? `+${node.params.audioGainDb}`
+                : node.params.audioGainDb ?? 0}{' '}
+              dB
+            </span>
+          </div>
+        </div>
+      )}
+
+      {node.kind === 'iq_recorder' && (
+        <div className="space-y-2 text-[11px] px-0.5" onMouseDown={(e) => e.stopPropagation()}>
+          <div className="flex items-center justify-between">
+            <span className="text-[#64748B]">Capture Buffer</span>
+            <span className="font-semibold font-mono-tabular text-[#0F172A]">
+              {(recordedBytes / (1024 * 1024)).toFixed(2)} MB
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateParams(node.id, {
+                  recordingEnabled: !(node.params.recordingEnabled ?? false),
+                })
+              }
+              className={`flex-1 py-1 px-2 rounded-[7px] font-semibold text-[11px] border transition-colors ${
+                node.params.recordingEnabled
+                  ? 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                  : 'bg-[#EEF2FF] border-[#C7D2FE] text-[#3730A3] hover:bg-[#E0E7FF]'
+              }`}
+            >
+              {node.params.recordingEnabled ? '■ Stop Rec' : '● Record IQ'}
+            </button>
+            <button
+              type="button"
+              disabled={recordedBytes === 0}
+              onClick={onDownloadCu8}
+              title="Download captured .cu8 file"
+              className="p-1.5 rounded-[7px] border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 text-slate-700"
+            >
+              <Download size={12} />
+            </button>
+            <button
+              type="button"
+              disabled={recordedBytes === 0}
+              onClick={onClearCu8}
+              title="Clear recorded IQ buffer"
+              className="p-1.5 rounded-[7px] border border-slate-200 bg-white hover:bg-rose-50 disabled:opacity-40 text-slate-500 hover:text-rose-600"
+            >
+              <Trash2 size={12} />
+            </button>
+          </div>
         </div>
       )}
     </div>

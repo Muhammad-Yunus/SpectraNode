@@ -481,6 +481,7 @@ export interface DspTelemetrySnapshot {
 }
 
 export interface DspRunParams {
+  dagCanRun: boolean;
   centerFreqHz: number;
   sampleRateHz: number;
   agcLevel: number;
@@ -490,13 +491,22 @@ export interface DspRunParams {
   centerOffsetHz: number;
   squelchEnabled: boolean;
   squelchThresholdDb: number;
-  wbfmConnected: boolean;
+  demodMode: 'wbfm' | 'nfm' | 'am' | 'none';
   rdsConnected: boolean;
+  audioFilterConnected: boolean;
   audioSinkConnected: boolean;
-  deEmphasisUs: 75 | 50;
+  deEmphasisUs: 75 | 50 | 0;
   stereoMode: boolean;
+  nfmDeviationHz: 2500 | 5000;
+  amAgcEnabled: boolean;
+  audioHpfHz: 0 | 100 | 300;
+  audioLpfHz: 3400 | 8000 | 15000;
+  audioGainDb: number;
   demodEnabled: boolean;
   volume: number;
+  iqRecorderConnected: boolean;
+  iqRecorderActive: boolean;
+  iqRecorderSource: 'raw' | 'agc' | 'fir';
 }
 
 /**
@@ -524,12 +534,23 @@ export class DspProcessor {
   private lastFirBw = -1;
   private lastFirRate = -1;
 
-  // Discriminator, Stereo Pilot PLL & De-Emphasis state
+  // Discriminator, AM Envelope, Stereo Pilot PLL, De-Emphasis & Audio Filter state
   private prevDiscI = 1;
   private prevDiscQ = 0;
   private deEmphPrev = 0;
+  private amDcPrevIn = 0;
+  private amDcPrevOut = 0;
+  private amAudioGain = 1.0;
+  private audioHpfPrevIn = 0;
+  private audioHpfPrevOut = 0;
+  private audioLpfPrevOut = 0;
   private pilotPhase = 0;
   private pilotPowerAcc = 0;
+
+  // Real .cu8 Capture Recorder (max 64 MB in-browser)
+  private cu8Chunks: Uint8Array[] = [];
+  private cu8ByteCount = 0;
+  private static readonly MAX_CU8_BYTES = 64 * 1024 * 1024;
 
   // Working buffers
   private readonly preAgcIq = new Float32Array(16384 * 2);
@@ -549,6 +570,25 @@ export class DspProcessor {
     this.computeFirCoefficients(150000, 2400000);
   }
 
+  getRecordedByteCount(): number {
+    return this.cu8ByteCount;
+  }
+
+  clearRecordedCu8(): void {
+    this.cu8Chunks = [];
+    this.cu8ByteCount = 0;
+  }
+
+  buildRecordedCu8Blob(): Blob | null {
+    if (this.cu8ByteCount === 0 || this.cu8Chunks.length === 0) return null;
+    const parts: BlobPart[] = this.cu8Chunks.map((c) => {
+      const ab = new ArrayBuffer(c.byteLength);
+      new Uint8Array(ab).set(c);
+      return ab;
+    });
+    return new Blob(parts, { type: 'application/octet-stream' });
+  }
+
   resetTransientState(): void {
     this.dcPrevInI = 0;
     this.dcPrevInQ = 0;
@@ -562,6 +602,12 @@ export class DspProcessor {
     this.prevDiscI = 1;
     this.prevDiscQ = 0;
     this.deEmphPrev = 0;
+    this.amDcPrevIn = 0;
+    this.amDcPrevOut = 0;
+    this.amAudioGain = 1.0;
+    this.audioHpfPrevIn = 0;
+    this.audioHpfPrevOut = 0;
+    this.audioLpfPrevOut = 0;
     this.pilotPhase = 0;
     this.pilotPowerAcc = 0;
   }
@@ -714,6 +760,31 @@ export class DspProcessor {
     const interRate = params.sampleRateHz / decimFactor;
     let decimCount = 0;
 
+    if (!params.dagCanRun) {
+      this.audioWaveform.fill(0);
+      this.audioSink.setEnabled(false);
+      this.rdsConstellation.fill(0);
+      return {
+        fftDbm: this.fftDbm,
+        iqConstellation: this.iqConstellation,
+        rdsConstellation: this.rdsConstellation,
+        audioWaveform: this.audioWaveform,
+        filterResponseDb: this.filterResponseDb,
+        signalPowerDbm: peakDbm,
+        noiseFloorDbm,
+        snrDb,
+        rds: {
+          ps: '--------',
+          pi: '----',
+          rt: 'DAG error — fix invalid node wiring to resume demodulation',
+          pty: 'PTY 0',
+          locked: false,
+          stereoPilot: false,
+          crcValidBlocks: 0,
+        },
+      };
+    }
+
     if (params.firConnected) {
       const ncoStep = (-2 * Math.PI * params.centerOffsetHz) / params.sampleRateHz;
       const TAPS = this.firNumTaps;
@@ -748,57 +819,159 @@ export class DspProcessor {
           decimCount++;
         }
       }
+    } else if (params.demodMode !== 'none' || params.rdsConnected) {
+      // Unfiltered bypass decimation when user explicitly wires without FIR
+      for (let i = 0; i < count && decimCount < 4096; i += decimFactor) {
+        this.decimatedIq[decimCount * 2] = this.workIq[i * 2];
+        this.decimatedIq[decimCount * 2 + 1] = this.workIq[i * 2 + 1];
+        decimCount++;
+      }
+    }
+
+    // Optional .cu8 IQ Capture Recorder (real 8-bit unsigned IQ serialization)
+    if (
+      params.iqRecorderConnected &&
+      params.iqRecorderActive &&
+      this.cu8ByteCount < DspProcessor.MAX_CU8_BYTES
+    ) {
+      const srcBuf =
+        params.iqRecorderSource === 'raw'
+          ? rawIq
+          : params.iqRecorderSource === 'fir' && params.firConnected
+          ? this.decimatedIq
+          : this.workIq;
+      const srcPairs =
+        params.iqRecorderSource === 'fir' && params.firConnected ? decimCount : count;
+      if (srcPairs > 0) {
+        const bytesToWrite = Math.min(
+          srcPairs * 2,
+          DspProcessor.MAX_CU8_BYTES - this.cu8ByteCount
+        );
+        const chunk = new Uint8Array(bytesToWrite);
+        for (let i = 0; i < bytesToWrite; i++) {
+          const v = srcBuf[i] * 127.5 + 127.5;
+          chunk[i] = v <= 0 ? 0 : v >= 255 ? 255 : Math.round(v);
+        }
+        this.cu8Chunks.push(chunk);
+        this.cu8ByteCount += bytesToWrite;
+      }
     }
 
     // Optional Squelch Gate
     const squelched = params.squelchEnabled && peakDbm < params.squelchThresholdDb;
 
-    // 4. WBFM Polar Discriminator -> 240 kHz MPX -> 48 kHz Audio + 19 kHz Pilot + 57 kHz RDS
+    // 4. Demodulator Stage (WBFM / NFM / AM) -> 48 kHz Audio + MPX/RDS
     let mpxCount = 0;
     let audioCount = 0;
     const audioDecim = Math.max(1, Math.round(interRate / 48000));
-    const tau = params.deEmphasisUs * 1e-6;
-    const deEmphAlpha = Math.exp(-1 / (48000 * tau));
+    const hasDeEmph = params.deEmphasisUs > 0;
+    const tau = Math.max(1e-6, params.deEmphasisUs * 1e-6);
+    const deEmphAlpha = hasDeEmph ? Math.exp(-1 / (48000 * tau)) : 0;
     const pilotStep = (2 * Math.PI * 19000) / interRate;
+    const nfmGain = params.nfmDeviationHz === 2500 ? 4.2 : 2.4;
 
-    if ((params.wbfmConnected || params.rdsConnected) && decimCount > 0 && !squelched) {
+    if ((params.demodMode !== 'none' || params.rdsConnected) && decimCount > 0 && !squelched) {
       let pilotI = 0;
       let pilotQ = 0;
+      let amSqAcc = 0;
 
       for (let i = 0; i < decimCount; i++) {
         const curI = this.decimatedIq[i * 2];
         const curQ = this.decimatedIq[i * 2 + 1];
 
-        const cross = curQ * this.prevDiscI - curI * this.prevDiscQ;
-        const dot = curI * this.prevDiscI + curQ * this.prevDiscQ;
-        const dPhi = Math.atan2(cross, dot + 1e-12);
+        let dPhi = 0;
+        if (params.demodMode === 'wbfm' || params.demodMode === 'nfm' || params.rdsConnected) {
+          const cross = curQ * this.prevDiscI - curI * this.prevDiscQ;
+          const dot = curI * this.prevDiscI + curQ * this.prevDiscQ;
+          dPhi = Math.atan2(cross, dot + 1e-12);
+          this.prevDiscI = curI;
+          this.prevDiscQ = curQ;
+        }
 
-        this.prevDiscI = curI;
-        this.prevDiscQ = curQ;
+        if (params.rdsConnected) {
+          this.mpxBuf[mpxCount++] = dPhi;
+          this.pilotPhase = (this.pilotPhase + pilotStep) % (2 * Math.PI);
+          pilotI += dPhi * Math.cos(this.pilotPhase);
+          pilotQ += dPhi * Math.sin(this.pilotPhase);
+        }
 
-        this.mpxBuf[mpxCount++] = dPhi;
-
-        // 19 kHz stereo pilot quadrature correlation
-        this.pilotPhase = (this.pilotPhase + pilotStep) % (2 * Math.PI);
-        pilotI += dPhi * Math.cos(this.pilotPhase);
-        pilotQ += dPhi * Math.sin(this.pilotPhase);
-
-        if (params.wbfmConnected && i % audioDecim === 0 && audioCount < this.audioBuf.length) {
-          const rawAudio = Math.max(-1, Math.min(1, dPhi * 0.45));
-          this.deEmphPrev = rawAudio * (1 - deEmphAlpha) + this.deEmphPrev * deEmphAlpha;
-          this.audioBuf[audioCount++] = this.deEmphPrev * (params.stereoMode ? 1.0 : 0.85);
+        if (i % audioDecim === 0 && audioCount < this.audioBuf.length) {
+          if (params.demodMode === 'wbfm') {
+            const rawAudio = Math.max(-1, Math.min(1, dPhi * 0.45));
+            if (hasDeEmph) {
+              this.deEmphPrev = rawAudio * (1 - deEmphAlpha) + this.deEmphPrev * deEmphAlpha;
+            } else {
+              this.deEmphPrev = rawAudio;
+            }
+            this.audioBuf[audioCount++] = this.deEmphPrev * (params.stereoMode ? 1.0 : 0.85);
+          } else if (params.demodMode === 'nfm') {
+            const rawAudio = Math.max(-1, Math.min(1, dPhi * nfmGain));
+            if (hasDeEmph) {
+              this.deEmphPrev = rawAudio * (1 - deEmphAlpha) + this.deEmphPrev * deEmphAlpha;
+            } else {
+              this.deEmphPrev = rawAudio;
+            }
+            this.audioBuf[audioCount++] = this.deEmphPrev;
+          } else if (params.demodMode === 'am') {
+            const mag = Math.sqrt(curI * curI + curQ * curQ);
+            // DC carrier removal (HPF ~60 Hz at 48 kHz)
+            const ac = mag - this.amDcPrevIn + 0.992 * this.amDcPrevOut;
+            this.amDcPrevIn = mag;
+            this.amDcPrevOut = Number.isFinite(ac) ? ac : 0;
+            const gained = this.amDcPrevOut * (params.amAgcEnabled ? this.amAudioGain : 1.8);
+            amSqAcc += this.amDcPrevOut * this.amDcPrevOut;
+            this.audioBuf[audioCount++] = Math.max(-1, Math.min(1, gained));
+          }
         }
       }
 
-      const pilotMag = Math.sqrt(pilotI * pilotI + pilotQ * pilotQ) / Math.max(1, decimCount);
-      this.pilotPowerAcc = this.pilotPowerAcc * 0.85 + pilotMag * 0.15;
+      if (params.demodMode === 'am' && params.amAgcEnabled && audioCount > 0) {
+        const amRms = Math.sqrt(amSqAcc / audioCount + 1e-9);
+        const target = Math.min(12, Math.max(0.4, 0.24 / amRms));
+        this.amAudioGain = this.amAudioGain * 0.9 + target * 0.1;
+      }
+
+      if (params.rdsConnected) {
+        const pilotMag = Math.sqrt(pilotI * pilotI + pilotQ * pilotQ) / Math.max(1, decimCount);
+        this.pilotPowerAcc = this.pilotPowerAcc * 0.85 + pilotMag * 0.15;
+      } else {
+        this.pilotPowerAcc = 0;
+      }
     }
 
-    const stereoPilotDetected = this.pilotPowerAcc > 0.018;
+    const stereoPilotDetected = params.demodMode === 'wbfm' && this.pilotPowerAcc > 0.018;
+
+    // 4b. Optional 48 kHz Audio Bandpass Filter & Trim Stage
+    if (params.audioFilterConnected && audioCount > 0) {
+      const fs = 48000;
+      const useHpf = params.audioHpfHz > 0;
+      const rcHpf = useHpf ? 1 / (2 * Math.PI * params.audioHpfHz) : 0;
+      const hpfAlpha = useHpf ? rcHpf / (rcHpf + 1 / fs) : 1;
+
+      const rcLpf = 1 / (2 * Math.PI * params.audioLpfHz);
+      const lpfAlpha = (1 / fs) / (rcLpf + 1 / fs);
+      const linearGain = Math.pow(10, params.audioGainDb / 20);
+
+      for (let i = 0; i < audioCount; i++) {
+        let s = this.audioBuf[i];
+        if (useHpf) {
+          const hp = hpfAlpha * (this.audioHpfPrevOut + s - this.audioHpfPrevIn);
+          this.audioHpfPrevIn = s;
+          this.audioHpfPrevOut = Number.isFinite(hp) ? hp : 0;
+          s = this.audioHpfPrevOut;
+        }
+        this.audioLpfPrevOut = this.audioLpfPrevOut + lpfAlpha * (s - this.audioLpfPrevOut);
+        if (!Number.isFinite(this.audioLpfPrevOut)) this.audioLpfPrevOut = 0;
+        this.audioBuf[i] = Math.max(-1, Math.min(1, this.audioLpfPrevOut * linearGain));
+      }
+    }
 
     // 5. Web Audio Sink & Oscilloscope Output
     const audioActive =
-      params.wbfmConnected && params.audioSinkConnected && params.demodEnabled && !squelched;
+      params.demodMode !== 'none' &&
+      params.audioSinkConnected &&
+      params.demodEnabled &&
+      !squelched;
 
     if (audioActive && audioCount > 0) {
       for (let i = 0; i < 256; i++) {
