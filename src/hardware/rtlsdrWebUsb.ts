@@ -119,7 +119,8 @@ export class RtlSdrWebUsbDriver {
   private adcSummary = 'Awaiting IQ packets';
 
   private streaming = false;
-  private readLoopActive = false;
+  private streamToken = 0;
+  private readLoopPromise: Promise<void> | null = null;
   private onIqCallback: IqDataCallback | null = null;
   private onDisconnectCallback: ((diag: HardwareDiagnostics) => void) | null = null;
   private controlChain: Promise<unknown> = Promise.resolve();
@@ -599,7 +600,34 @@ export class RtlSdrWebUsbDriver {
   }
 
   async setSampleRate(rateHz: number): Promise<void> {
-    return this.enqueueControl(() => this.setSampleRateInternal(rateHz));
+    return this.enqueueControl(async () => {
+      const savedCb = this.streaming ? this.onIqCallback : null;
+      if (savedCb) {
+        await this.stopStreamingAndWait();
+      }
+      await this.setSampleRateInternal(rateHz);
+      if (savedCb) {
+        this.startStreaming(savedCb);
+      }
+    });
+  }
+
+  async resync(freqHz: number, sampleRateHz: number, gainDb: number | 'auto'): Promise<void> {
+    return this.enqueueControl(async () => {
+      if (!this.isOpen()) return;
+      const savedCb = this.onIqCallback;
+      const wasStreaming = this.streaming;
+      if (wasStreaming) {
+        await this.stopStreamingAndWait();
+      }
+      await this.setSampleRateInternal(sampleRateHz);
+      await this.setCenterFreqInternal(freqHz);
+      await this.setGainInternal(gainDb);
+      await this.resetBuffer();
+      if (wasStreaming && savedCb) {
+        this.startStreaming(savedCb);
+      }
+    });
   }
 
   async setFreqCorrectionPpm(ppm: number): Promise<void> {
@@ -748,26 +776,72 @@ export class RtlSdrWebUsbDriver {
 
   startStreaming(callback: IqDataCallback): void {
     this.onIqCallback = callback;
-    if (this.streaming || !this.isOpen()) return;
+    if (!this.isOpen()) return;
+    if (this.streaming && this.readLoopPromise) {
+      return;
+    }
     this.streaming = true;
-    void this.bulkReadLoop();
+    const token = ++this.streamToken;
+    const prevLoop = this.readLoopPromise;
+
+    const launch = async () => {
+      if (prevLoop) {
+        await Promise.race([
+          prevLoop.catch(() => undefined),
+          new Promise((r) => setTimeout(r, 250)),
+        ]);
+      }
+      if (!this.streaming || this.streamToken !== token || !this.isOpen()) return;
+      const loop = this.bulkReadLoop(token);
+      this.readLoopPromise = loop;
+      await loop;
+    };
+
+    void launch();
   }
 
   stopStreaming(): void {
     this.streaming = false;
+    this.streamToken++;
     this.onIqCallback = null;
   }
 
-  private async bulkReadLoop(): Promise<void> {
-    if (this.readLoopActive) return;
-    this.readLoopActive = true;
+  private async stopStreamingAndWait(): Promise<void> {
+    this.streaming = false;
+    this.streamToken++;
+    if (this.readLoopPromise) {
+      await Promise.race([
+        this.readLoopPromise.catch(() => undefined),
+        new Promise((r) => setTimeout(r, 300)),
+      ]);
+      this.readLoopPromise = null;
+    }
+  }
+
+  private async bulkReadLoop(token: number): Promise<void> {
     const transferSize = 16384 * 2;
     const iqOut = new Float32Array(transferSize);
     let statCounter = 0;
 
     try {
-      while (this.streaming && this.device && this.device.opened) {
+      while (
+        this.streaming &&
+        this.streamToken === token &&
+        this.device &&
+        this.device.opened
+      ) {
         const result = await this.device.transferIn(this.bulkInEndpoint, transferSize);
+        if (!this.streaming || this.streamToken !== token) break;
+
+        if (result.status === 'stall') {
+          try {
+            await this.device.clearHalt('in', this.bulkInEndpoint);
+          } catch {
+            break;
+          }
+          continue;
+        }
+
         if (result.status === 'ok' && result.data) {
           const bytes = new Uint8Array(
             result.data.buffer,
@@ -794,20 +868,24 @@ export class RtlSdrWebUsbDriver {
             this.adcSummary = `ADC ${minB}..${maxB} (RMS ${rmsLsb.toFixed(1)} LSB)`;
           }
 
-          if (this.onIqCallback && this.streaming) {
+          if (this.onIqCallback && this.streaming && this.streamToken === token) {
             this.onIqCallback(iqOut, len >>> 1);
           }
         }
       }
     } catch {
-      this.streaming = false;
+      if (this.streamToken === token) {
+        this.streaming = false;
+      }
       if (this.device && !this.device.opened) {
         this.device = null;
         this.pllLocked = false;
         this.onDisconnectCallback?.(this.getDiagnostics('disconnected'));
       }
     } finally {
-      this.readLoopActive = false;
+      if (this.streamToken === token) {
+        this.readLoopPromise = null;
+      }
     }
   }
 }

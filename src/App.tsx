@@ -301,16 +301,19 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Real-time DSP Execution Loop (WebUSB RTL2832U or Real .cu8 RTL-SDR Capture)
+  // Continuous WebUSB Bulk IQ Pump (only torn down on disconnect; Play/Pause gates DSP cleanly)
   useEffect(() => {
     const dsp = dspRef.current!;
     const usb = usbDriverRef.current!;
     let lastUiSync = 0;
 
-    if (hardwareDiagnostics.state === 'connected' && usb.isOpen() && isPlaying) {
+    if (hardwareDiagnostics.state === 'connected' && usb.isOpen()) {
       usb.startStreaming((iqInterleaved, sampleCount) => {
         const p = latestParamsRef.current;
-        if (!p.isPlaying) return;
+        if (!p.isPlaying) {
+          dsp.audioSink.setEnabled(false);
+          return;
+        }
         const snap = dsp.processIqBlock(iqInterleaved, sampleCount, p);
         telemetryRef.current.rds = snap.rds;
         const now = performance.now();
@@ -324,6 +327,15 @@ export default function App() {
         usb.stopStreaming();
       };
     }
+
+    dsp.audioSink.setEnabled(false);
+    return undefined;
+  }, [hardwareDiagnostics.state, updateLiveOverview]);
+
+  // Real .cu8 RTL-SDR Capture Playback Loop
+  useEffect(() => {
+    const dsp = dspRef.current!;
+    let lastUiSync = 0;
 
     if (hardwareDiagnostics.state === 'capture_file' && cu8BufferRef.current && isPlaying) {
       const floatBuf = new Float32Array(16384 * 2);
@@ -351,7 +363,9 @@ export default function App() {
       return () => window.clearInterval(timer);
     }
 
-    dsp.audioSink.setEnabled(false);
+    if (!isPlaying) {
+      dsp.audioSink.setEnabled(false);
+    }
     return undefined;
   }, [hardwareDiagnostics.state, isPlaying, updateLiveOverview]);
 
@@ -651,14 +665,12 @@ export default function App() {
       setHardwareModalOpen(true);
       return;
     }
-    dspRef.current?.clearTelemetry();
+    dspRef.current?.rdsDecoder.reset();
     setIsPlaying(true);
     void dspRef.current?.audioSink.ensureStarted();
     if (usbDriverRef.current?.isOpen()) {
       void usbDriverRef.current
-        .setSampleRate(graph.sampleRateHz)
-        .then(() => usbDriverRef.current!.setCenterFreq(graph.centerFreqHz))
-        .then(() => usbDriverRef.current!.setGain(graph.rfGainDb))
+        .resync(graph.centerFreqHz, graph.sampleRateHz, graph.rfGainDb)
         .then(() => {
           if (usbDriverRef.current?.isOpen()) {
             setHardwareDiagnostics(usbDriverRef.current.getDiagnostics('connected'));

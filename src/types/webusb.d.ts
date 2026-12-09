@@ -56,6 +56,7 @@ interface USBDevice {
     data?: BufferSource
   ): Promise<USBOutTransferResult>;
   transferIn(endpointNumber: number, length: number): Promise<USBInTransferResult>;
+  clearHalt(direction: 'in' | 'out', endpointNumber: number): Promise<void>;
 }
 
 interface USB {
