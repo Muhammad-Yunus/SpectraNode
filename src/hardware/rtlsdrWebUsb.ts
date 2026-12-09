@@ -127,8 +127,10 @@ export class RtlSdrWebUsbDriver {
   private adcSummary = 'Awaiting IQ packets';
 
   private streaming = false;
+  private loopLaunching = false;
   private streamToken = 0;
   private readLoopPromise: Promise<void> | null = null;
+  private oddCarryByte: number | null = null;
   private onIqCallback: IqDataCallback | null = null;
   private onDisconnectCallback: ((diag: HardwareDiagnostics) => void) | null = null;
   private controlChain: Promise<unknown> = Promise.resolve();
@@ -150,6 +152,11 @@ export class RtlSdrWebUsbDriver {
         const usbEv = ev as unknown as { device?: USBDevice };
         if (this.device && usbEv.device === this.device) {
           this.streaming = false;
+          this.loopLaunching = false;
+          this.streamToken++;
+          this.readLoopPromise = null;
+          this.onIqCallback = null;
+          this.oddCarryByte = null;
           this.device = null;
           this.pllLocked = false;
           this.onDisconnectCallback?.(this.getDiagnostics('disconnected'));
@@ -164,6 +171,28 @@ export class RtlSdrWebUsbDriver {
 
   onDisconnect(cb: (diag: HardwareDiagnostics) => void): void {
     this.onDisconnectCallback = cb;
+  }
+
+  isStreaming(): boolean {
+    return this.streaming && (this.readLoopPromise !== null || this.loopLaunching);
+  }
+
+  private withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`${label} timed out after ${ms}ms`));
+      }, ms);
+      promise.then(
+        (val) => {
+          clearTimeout(timer);
+          resolve(val);
+        },
+        (err) => {
+          clearTimeout(timer);
+          reject(err);
+        }
+      );
+    });
   }
 
   private enqueueControl<T>(fn: () => Promise<T>): Promise<T> {
@@ -245,25 +274,33 @@ export class RtlSdrWebUsbDriver {
     }
   }
 
-  private openDevice(
+  private async openDevice(
     usbDevice: USBDevice,
     centerFreqHz: number,
     sampleRateHz: number,
     gainDb: number | 'auto'
   ): Promise<HardwareDiagnostics> {
+    if (this.device) {
+      await this.close();
+    }
+
     return this.enqueueControl(async () => {
       try {
         this.device = usbDevice;
         this.pllLocked = false;
         this.currentIfFreq = R82XX_DEFAULT_IF_FREQ;
+        this.oddCarryByte = null;
         this.adcSummary = 'Initializing RTL2832U...';
-        await this.device.open();
 
-        if (this.device.configuration === null) {
-          await this.device.selectConfiguration(1);
+        if (!this.device.opened) {
+          await this.withTimeout(this.device.open(), 3000, 'USB device.open');
         }
 
-        await this.device.claimInterface(0);
+        if (this.device.configuration === null) {
+          await this.withTimeout(this.device.selectConfiguration(1), 2000, 'USB selectConfiguration');
+        }
+
+        await this.withTimeout(this.device.claimInterface(0), 2000, 'USB claimInterface');
         this.discoverBulkEndpoint();
 
         await this.initBaseband();
@@ -275,7 +312,22 @@ export class RtlSdrWebUsbDriver {
 
         return this.getDiagnostics('connected');
       } catch (err: unknown) {
+        try {
+          if (usbDevice.opened) {
+            await this.withTimeout(usbDevice.releaseInterface(0), 800, 'USB releaseInterface');
+          }
+        } catch {
+          // Ignore cleanup errors
+        }
+        try {
+          if (usbDevice.opened) {
+            await this.withTimeout(usbDevice.close(), 800, 'USB close');
+          }
+        } catch {
+          // Ignore cleanup errors
+        }
         this.device = null;
+        this.pllLocked = false;
         return this.classifyUsbError(err);
       }
     });
@@ -329,19 +381,28 @@ export class RtlSdrWebUsbDriver {
   }
 
   async close(): Promise<void> {
+    this.onIqCallback = null;
     await this.stopStreamingAndWait();
     await this.enqueueControl(async () => {
-      if (this.device) {
+      const dev = this.device;
+      this.device = null;
+      this.pllLocked = false;
+      this.streaming = false;
+      this.loopLaunching = false;
+      this.readLoopPromise = null;
+      this.oddCarryByte = null;
+
+      if (dev && dev.opened) {
         try {
-          if (this.device.opened) {
-            await this.device.releaseInterface(0);
-            await this.device.close();
-          }
+          await this.withTimeout(dev.releaseInterface(0), 1000, 'USB releaseInterface');
+        } catch {
+          // Ignore releaseInterface errors if pending transfer or unplugged; dev.close() still aborts & cleans up
+        }
+        try {
+          await this.withTimeout(dev.close(), 1000, 'USB close');
         } catch {
           // Ignore teardown errors if physically unplugged
         }
-        this.device = null;
-        this.pllLocked = false;
       }
     });
   }
@@ -356,15 +417,19 @@ export class RtlSdrWebUsbDriver {
     if (!this.device) throw new Error('USB device not connected');
     const copy = new Uint8Array(data.length);
     copy.set(data);
-    const res = await this.device.controlTransferOut(
-      {
-        requestType: 'vendor',
-        recipient: 'device',
-        request: 0x00,
-        value,
-        index,
-      },
-      copy.buffer
+    const res = await this.withTimeout(
+      this.device.controlTransferOut(
+        {
+          requestType: 'vendor',
+          recipient: 'device',
+          request: 0x00,
+          value,
+          index,
+        },
+        copy.buffer
+      ),
+      1500,
+      'USB controlTransferOut'
     );
     if (res.status !== 'ok') {
       throw new Error(`USB controlTransferOut failed with status ${res.status}`);
@@ -373,15 +438,19 @@ export class RtlSdrWebUsbDriver {
 
   private async controlIn(value: number, index: number, length: number): Promise<Uint8Array> {
     if (!this.device) throw new Error('USB device not connected');
-    const res = await this.device.controlTransferIn(
-      {
-        requestType: 'vendor',
-        recipient: 'device',
-        request: 0x00,
-        value,
-        index,
-      },
-      length
+    const res = await this.withTimeout(
+      this.device.controlTransferIn(
+        {
+          requestType: 'vendor',
+          recipient: 'device',
+          request: 0x00,
+          value,
+          index,
+        },
+        length
+      ),
+      1500,
+      'USB controlTransferIn'
     );
     if (res.status !== 'ok' || !res.data) return new Uint8Array(0);
     return new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength);
@@ -724,32 +793,38 @@ export class RtlSdrWebUsbDriver {
 
   async setSampleRate(rateHz: number): Promise<void> {
     return this.enqueueControl(async () => {
-      const savedCb = this.streaming ? this.onIqCallback : null;
-      if (savedCb) {
+      const savedCb = this.onIqCallback;
+      const wasStreaming = this.streaming;
+      if (wasStreaming) {
         await this.stopStreamingAndWait();
       }
       await this.setSampleRateInternal(rateHz);
       await this.setCenterFreqInternal(this.currentCenterFreq);
-      if (savedCb) {
-        this.startStreaming(savedCb);
+      if (wasStreaming && savedCb) {
+        this.startStreaming(savedCb, { skipReset: true });
       }
     });
   }
 
-  async resync(freqHz: number, sampleRateHz: number, gainDb: number | 'auto'): Promise<void> {
+  async resync(
+    freqHz: number,
+    sampleRateHz: number,
+    gainDb: number | 'auto',
+    forceResume = false
+  ): Promise<void> {
     return this.enqueueControl(async () => {
       if (!this.isOpen()) return;
       const savedCb = this.onIqCallback;
       const wasStreaming = this.streaming;
-      if (wasStreaming) {
+      if (wasStreaming || this.readLoopPromise) {
         await this.stopStreamingAndWait();
       }
       await this.setSampleRateInternal(sampleRateHz);
       await this.setCenterFreqInternal(freqHz);
       await this.setGainInternal(gainDb);
       await this.resetBuffer();
-      if (wasStreaming && savedCb) {
-        this.startStreaming(savedCb);
+      if ((wasStreaming || forceResume) && savedCb) {
+        this.startStreaming(savedCb, { skipReset: true });
       }
     });
   }
@@ -758,10 +833,18 @@ export class RtlSdrWebUsbDriver {
     this.ppmCorrection = Math.max(-200, Math.min(200, ppm));
     return this.enqueueControl(async () => {
       if (!this.isOpen()) return;
+      const savedCb = this.onIqCallback;
+      const wasStreaming = this.streaming;
+      if (wasStreaming || this.readLoopPromise) {
+        await this.stopStreamingAndWait();
+      }
       await this.setSampleFreqCorrection(this.ppmCorrection);
       await this.setIfFreq(this.currentIfFreq);
       await this.setSampleRateInternal(this.currentSampleRate);
       await this.setCenterFreqInternal(this.currentCenterFreq);
+      if (wasStreaming && savedCb) {
+        this.startStreaming(savedCb, { skipReset: true });
+      }
     });
   }
 
@@ -881,6 +964,10 @@ export class RtlSdrWebUsbDriver {
     this.currentGainDb = gainDb;
     if (!this.isOpen()) return;
 
+    // Enable RTL2832U digital AGC in Auto mode so weak VHF/FM signals aren't starved;
+    // keep DAGC off in manual gain mode for calibrated dBm floor readings.
+    await this.demodWriteReg(0, 0x19, gainDb === 'auto' ? 0x25 : 0x05, 1);
+
     await this.setI2cRepeater(true);
     try {
       if (gainDb === 'auto') {
@@ -922,27 +1009,48 @@ export class RtlSdrWebUsbDriver {
     await this.writeReg(BLOCK_USB, USB_EPA_CTL, 0x0000, 2);
   }
 
-  startStreaming(callback: IqDataCallback): void {
+  startStreaming(callback: IqDataCallback, options?: { skipReset?: boolean }): void {
     this.onIqCallback = callback;
     if (!this.isOpen()) return;
-    if (this.streaming && this.readLoopPromise) {
+    if (this.streaming && (this.readLoopPromise || this.loopLaunching)) {
       return;
     }
+
     this.streaming = true;
+    this.loopLaunching = true;
     const token = ++this.streamToken;
     const prevLoop = this.readLoopPromise;
 
     const launch = async () => {
-      if (prevLoop) {
-        await Promise.race([
-          prevLoop.catch(() => undefined),
-          new Promise((r) => setTimeout(r, 250)),
-        ]);
+      try {
+        if (prevLoop) {
+          await Promise.race([
+            prevLoop.catch(() => undefined),
+            new Promise((r) => setTimeout(r, 450)),
+          ]);
+        }
+        if (!this.streaming || this.streamToken !== token || !this.isOpen()) return;
+
+        if (!options?.skipReset) {
+          try {
+            await this.enqueueControl(() => this.resetBuffer());
+          } catch {
+            // Best-effort FIFO reset before restarting bulk transfers
+          }
+        }
+
+        if (!this.streaming || this.streamToken !== token || !this.isOpen()) return;
+
+        this.oddCarryByte = null;
+        const loop = this.bulkReadLoop(token);
+        this.readLoopPromise = loop;
+        this.loopLaunching = false;
+        await loop;
+      } finally {
+        if (this.streamToken === token) {
+          this.loopLaunching = false;
+        }
       }
-      if (!this.streaming || this.streamToken !== token || !this.isOpen()) return;
-      const loop = this.bulkReadLoop(token);
-      this.readLoopPromise = loop;
-      await loop;
     };
 
     void launch();
@@ -950,26 +1058,42 @@ export class RtlSdrWebUsbDriver {
 
   stopStreaming(): void {
     this.streaming = false;
+    this.loopLaunching = false;
     this.streamToken++;
     this.onIqCallback = null;
   }
 
   private async stopStreamingAndWait(): Promise<void> {
     this.streaming = false;
+    this.loopLaunching = false;
     this.streamToken++;
-    if (this.readLoopPromise) {
-      await Promise.race([
-        this.readLoopPromise.catch(() => undefined),
-        new Promise((r) => setTimeout(r, 300)),
+    const active = this.readLoopPromise;
+    if (active) {
+      const settled = await Promise.race([
+        active.then(() => true, () => true),
+        new Promise<boolean>((r) => setTimeout(() => r(false), 450)),
       ]);
+      if (!settled && this.isOpen() && this.device) {
+        try {
+          await this.withTimeout(
+            this.device.clearHalt('in', this.bulkInEndpoint),
+            600,
+            'USB clearHalt'
+          );
+        } catch {
+          // Ignore if device already disconnected or closed
+        }
+      }
       this.readLoopPromise = null;
     }
+    this.oddCarryByte = null;
   }
 
   private async bulkReadLoop(token: number): Promise<void> {
     const transferSize = 16384 * 2;
-    const iqOut = new Float32Array(transferSize);
+    const iqOut = new Float32Array(transferSize + 2);
     let statCounter = 0;
+    let consecutiveErrors = 0;
 
     try {
       while (
@@ -978,61 +1102,135 @@ export class RtlSdrWebUsbDriver {
         this.device &&
         this.device.opened
       ) {
-        const result = await this.device.transferIn(this.bulkInEndpoint, transferSize);
+        let result: USBInTransferResult;
+        try {
+          result = await this.withTimeout(
+            this.device.transferIn(this.bulkInEndpoint, transferSize),
+            2500,
+            'USB bulk transferIn'
+          );
+        } catch {
+          if (!this.streaming || this.streamToken !== token) break;
+          if (!this.device || !this.device.opened) {
+            throw new Error('USB device closed during transfer');
+          }
+          consecutiveErrors++;
+          if (consecutiveErrors >= 4) {
+            throw new Error('USB bulk IQ endpoint stalled after multiple recovery attempts');
+          }
+          try {
+            await this.withTimeout(
+              this.device.clearHalt('in', this.bulkInEndpoint),
+              800,
+              'USB clearHalt'
+            );
+            await this.enqueueControl(() => this.resetBuffer());
+          } catch {
+            // Continue retry up to threshold
+          }
+          continue;
+        }
+
         if (!this.streaming || this.streamToken !== token) break;
 
         if (result.status === 'stall') {
+          consecutiveErrors++;
           try {
-            await this.device.clearHalt('in', this.bulkInEndpoint);
+            await this.withTimeout(
+              this.device.clearHalt('in', this.bulkInEndpoint),
+              800,
+              'USB clearHalt'
+            );
           } catch {
-            break;
+            if (consecutiveErrors >= 3) break;
           }
           continue;
         }
 
         if (result.status === 'ok' && result.data) {
+          consecutiveErrors = 0;
           const bytes = new Uint8Array(
             result.data.buffer,
             result.data.byteOffset,
             result.data.byteLength
           );
-          const len = Math.min(bytes.length, iqOut.length);
+          if (bytes.length === 0) continue;
+
+          let outIdx = 0;
+          let srcStart = 0;
           let minB = 255;
           let maxB = 0;
           let sqAcc = 0;
 
-          for (let i = 0; i < len; i++) {
+          if (this.oddCarryByte !== null) {
+            const b0 = this.oddCarryByte;
+            const b1 = bytes[0];
+            this.oddCarryByte = null;
+            srcStart = 1;
+            const c0 = b0 - 127.5;
+            const c1 = b1 - 127.5;
+            minB = Math.min(b0, b1);
+            maxB = Math.max(b0, b1);
+            sqAcc += c0 * c0 + c1 * c1;
+            iqOut[outIdx++] = c0 / 127.5;
+            iqOut[outIdx++] = c1 / 127.5;
+          }
+
+          const remaining = bytes.length - srcStart;
+          const evenLen = remaining & ~1;
+          const usableLen = Math.min(evenLen, iqOut.length - outIdx);
+          const endIdx = srcStart + usableLen;
+
+          for (let i = srcStart; i < endIdx; i++) {
             const b = bytes[i];
             if (b < minB) minB = b;
             if (b > maxB) maxB = b;
             const centered = b - 127.5;
             sqAcc += centered * centered;
-            iqOut[i] = centered / 127.5;
+            iqOut[outIdx++] = centered / 127.5;
           }
 
-          if (++statCounter >= 4 && len > 0) {
-            statCounter = 0;
-            const rmsLsb = Math.sqrt(sqAcc / len);
-            this.adcSummary = `ADC ${minB}..${maxB} (RMS ${rmsLsb.toFixed(1)} LSB)`;
+          if ((remaining & 1) === 1 && endIdx < bytes.length) {
+            this.oddCarryByte = bytes[bytes.length - 1];
           }
 
-          if (this.onIqCallback && this.streaming && this.streamToken === token) {
-            this.onIqCallback(iqOut, len >>> 1);
+          const sampleCount = outIdx >>> 1;
+          if (sampleCount > 0) {
+            if (++statCounter >= 4) {
+              statCounter = 0;
+              const rmsLsb = Math.sqrt(sqAcc / outIdx);
+              this.adcSummary = `ADC ${minB}..${maxB} (RMS ${rmsLsb.toFixed(1)} LSB)`;
+            }
+
+            if (this.onIqCallback && this.streaming && this.streamToken === token) {
+              this.onIqCallback(iqOut, sampleCount);
+            }
           }
         }
       }
-    } catch {
+    } catch (err: unknown) {
       if (this.streamToken === token) {
         this.streaming = false;
-      }
-      if (this.device && !this.device.opened) {
-        this.device = null;
-        this.pllLocked = false;
-        this.onDisconnectCallback?.(this.getDiagnostics('disconnected'));
+        this.loopLaunching = false;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (this.device && !this.device.opened) {
+          this.device = null;
+          this.pllLocked = false;
+          this.onDisconnectCallback?.(this.getDiagnostics('disconnected'));
+        } else {
+          this.onDisconnectCallback?.(
+            this.getDiagnostics('error', {
+              title: 'WebUSB IQ Stream Interrupted',
+              detail: msg,
+              tip: 'Click Re-Sync V3 or reconnect the RTL-SDR dongle if USB power/bandwidth dropped.',
+            })
+          );
+        }
       }
     } finally {
       if (this.streamToken === token) {
         this.readLoopPromise = null;
+        this.loopLaunching = false;
       }
     }
   }

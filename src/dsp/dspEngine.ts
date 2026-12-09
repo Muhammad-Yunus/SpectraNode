@@ -38,12 +38,17 @@ export class Radix2FFT {
     }
   }
 
-  computePowerSpectrumDbm(iqInterleaved: Float32Array, outDbm: Float32Array): void {
+  computePowerSpectrumDbm(
+    iqInterleaved: Float32Array,
+    outDbm: Float32Array,
+    sampleCount?: number
+  ): void {
     const N = this.size;
     const real = this.real;
     const imag = this.imag;
 
-    const available = Math.min(N, iqInterleaved.length >>> 1);
+    const maxAvail = sampleCount !== undefined ? sampleCount : iqInterleaved.length >>> 1;
+    const available = Math.min(N, maxAvail, iqInterleaved.length >>> 1);
     for (let i = 0; i < N; i++) {
       const rev = this.bitRev[i];
       if (rev < available) {
@@ -364,41 +369,47 @@ export class WebAudioSink {
 
   async ensureStarted(): Promise<void> {
     if (typeof window === 'undefined') return;
-    if (!this.ctx) {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return;
-      this.ctx = new AudioCtx({ sampleRate: 48000 });
-      this.gainNode = this.ctx.createGain();
-      this.gainNode.gain.value = this.muted ? 0 : this.volume;
+    try {
+      if (!this.ctx || this.ctx.state === 'closed') {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return;
+        this.ctx = new AudioCtx({ sampleRate: 48000 });
+        this.gainNode = this.ctx.createGain();
+        this.gainNode.gain.value = this.muted ? 0 : this.volume;
 
-      this.scriptNode = this.ctx.createScriptProcessor(1024, 0, 1);
-      this.scriptNode.onaudioprocess = (ev) => {
-        const out = ev.outputBuffer.getChannelData(0);
-        const len = this.ring.length;
-        for (let i = 0; i < out.length; i++) {
-          if (this.readPtr !== this.writePtr) {
-            out[i] = this.ring[this.readPtr];
-            this.readPtr = (this.readPtr + 1) % len;
-          } else {
-            out[i] = 0;
+        this.scriptNode = this.ctx.createScriptProcessor(1024, 0, 1);
+        this.scriptNode.onaudioprocess = (ev) => {
+          const out = ev.outputBuffer.getChannelData(0);
+          const len = this.ring.length;
+          for (let i = 0; i < out.length; i++) {
+            if (!this.muted && this.readPtr !== this.writePtr) {
+              out[i] = this.ring[this.readPtr];
+              this.readPtr = (this.readPtr + 1) % len;
+            } else {
+              out[i] = 0;
+            }
           }
-        }
-      };
+        };
 
-      this.scriptNode.connect(this.gainNode);
-      this.gainNode.connect(this.ctx.destination);
-    }
+        this.scriptNode.connect(this.gainNode);
+        this.gainNode.connect(this.ctx.destination);
+      }
 
-    if (this.ctx.state === 'suspended') {
-      await this.ctx.resume();
+      if (this.ctx.state === 'suspended') {
+        await this.ctx.resume();
+      }
+    } catch {
+      // Ignore autoplay/browser gesture blocks cleanly
     }
   }
 
   setVolume(vol01: number): void {
-    this.volume = Math.max(0, Math.min(1, vol01));
-    if (this.gainNode && this.ctx) {
+    const nextVol = Math.max(0, Math.min(1, vol01));
+    if (Math.abs(nextVol - this.volume) < 0.002) return;
+    this.volume = nextVol;
+    if (this.gainNode && this.ctx && this.ctx.state !== 'closed') {
       this.gainNode.gain.setTargetAtTime(
         this.muted ? 0 : this.volume,
         this.ctx.currentTime,
@@ -408,15 +419,22 @@ export class WebAudioSink {
   }
 
   setEnabled(enabled: boolean): void {
-    this.muted = !enabled;
-    if (this.gainNode && this.ctx) {
-      this.gainNode.gain.setTargetAtTime(
-        this.muted ? 0 : this.volume,
-        this.ctx.currentTime,
-        0.02
-      );
+    const nextMuted = !enabled;
+    const changed = this.muted !== nextMuted;
+    this.muted = nextMuted;
+
+    if (changed) {
+      this.readPtr = this.writePtr;
+      if (this.gainNode && this.ctx && this.ctx.state !== 'closed') {
+        this.gainNode.gain.setTargetAtTime(
+          this.muted ? 0 : this.volume,
+          this.ctx.currentTime,
+          0.02
+        );
+      }
     }
-    if (enabled) {
+
+    if (enabled && (!this.ctx || this.ctx.state === 'suspended' || this.ctx.state === 'closed')) {
       void this.ensureStarted();
     }
   }
@@ -425,7 +443,8 @@ export class WebAudioSink {
     if (this.muted) return;
     const len = this.ring.length;
     for (let i = 0; i < count; i++) {
-      this.ring[this.writePtr] = samples[i];
+      const s = samples[i];
+      this.ring[this.writePtr] = Number.isFinite(s) ? Math.max(-1, Math.min(1, s)) : 0;
       this.writePtr = (this.writePtr + 1) % len;
       if (this.writePtr === this.readPtr) {
         this.readPtr = (this.readPtr + 1) % len;
@@ -530,11 +549,29 @@ export class DspProcessor {
     this.computeFirCoefficients(150000, 2400000);
   }
 
+  resetTransientState(): void {
+    this.dcPrevInI = 0;
+    this.dcPrevInQ = 0;
+    this.dcPrevOutI = 0;
+    this.dcPrevOutQ = 0;
+    this.agcGain = 1.0;
+    this.ncoPhase = 0;
+    this.firHistI.fill(0);
+    this.firHistQ.fill(0);
+    this.firHistPtr = 0;
+    this.prevDiscI = 1;
+    this.prevDiscQ = 0;
+    this.deEmphPrev = 0;
+    this.pilotPhase = 0;
+    this.pilotPowerAcc = 0;
+  }
+
   clearTelemetry(): void {
     this.fftDbm.fill(-105);
     this.iqConstellation.fill(0);
     this.rdsConstellation.fill(0);
     this.audioWaveform.fill(0);
+    this.resetTransientState();
     this.rdsDecoder.reset();
     this.audioSink.setEnabled(false);
   }
@@ -583,6 +620,16 @@ export class DspProcessor {
     this.computeFirCoefficients(params.bandwidthHz, params.sampleRateHz);
 
     // 1. Conditioning: DC Blocker -> preAgcIq (for true RF spectrum) + RMS AGC -> workIq (for demod)
+    if (!Number.isFinite(this.dcPrevOutI) || !Number.isFinite(this.dcPrevOutQ)) {
+      this.dcPrevInI = 0;
+      this.dcPrevInQ = 0;
+      this.dcPrevOutI = 0;
+      this.dcPrevOutQ = 0;
+    }
+    if (!Number.isFinite(this.agcGain)) {
+      this.agcGain = 1.0;
+    }
+
     if (params.agcConnected) {
       const targetRms = 0.18 + (params.agcLevel / 100) * 0.65;
       let powerAcc = 0;
@@ -621,7 +668,7 @@ export class DspProcessor {
     }
 
     // 2. 2048-pt Hann-windowed FFT on pre-AGC IQ so real carrier peaks & noise floor are unscaled
-    this.fft.computePowerSpectrumDbm(this.preAgcIq, this.fftDbm);
+    this.fft.computePowerSpectrumDbm(this.preAgcIq, this.fftDbm, count);
 
     let peakDbm = -110;
     let floorSum = 0;

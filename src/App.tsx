@@ -301,13 +301,14 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Continuous WebUSB Bulk IQ Pump (only torn down on disconnect; Play/Pause gates DSP cleanly)
+  // Real-Time WebUSB Bulk IQ Pump (starts/stops cleanly with Play/Pause & connection state)
   useEffect(() => {
     const dsp = dspRef.current!;
     const usb = usbDriverRef.current!;
     let lastUiSync = 0;
 
-    if (hardwareDiagnostics.state === 'connected' && usb.isOpen()) {
+    if (hardwareDiagnostics.state === 'connected' && usb.isOpen() && isPlaying) {
+      dsp.resetTransientState();
       usb.startStreaming((iqInterleaved, sampleCount) => {
         const p = latestParamsRef.current;
         if (!p.isPlaying) {
@@ -320,17 +321,20 @@ export default function App() {
         if (now - lastUiSync > 200) {
           lastUiSync = now;
           updateLiveOverview(snap.snrDb, snap.rds);
-          setHardwareDiagnostics(usb.getDiagnostics('connected'));
+          if (usb.isOpen()) {
+            setHardwareDiagnostics(usb.getDiagnostics('connected'));
+          }
         }
       });
       return () => {
         usb.stopStreaming();
+        dsp.audioSink.setEnabled(false);
       };
     }
 
     dsp.audioSink.setEnabled(false);
     return undefined;
-  }, [hardwareDiagnostics.state, updateLiveOverview]);
+  }, [hardwareDiagnostics.state, isPlaying, updateLiveOverview]);
 
   // Real .cu8 RTL-SDR Capture Playback Loop
   useEffect(() => {
@@ -496,9 +500,15 @@ export default function App() {
     }));
 
     dspRef.current?.rdsDecoder.reset();
+    dspRef.current?.resetTransientState();
     if (usbDriverRef.current?.isOpen()) {
-      void usbDriverRef.current.setSampleRate(preset.sampleRateHz);
-      void usbDriverRef.current.setCenterFreq(preset.centerFreqHz);
+      void usbDriverRef.current
+        .resync(preset.centerFreqHz, preset.sampleRateHz, graph.rfGainDb, isPlaying)
+        .then(() => {
+          if (usbDriverRef.current?.isOpen()) {
+            setHardwareDiagnostics(usbDriverRef.current.getDiagnostics('connected'));
+          }
+        });
     }
   };
 
@@ -595,15 +605,23 @@ export default function App() {
   // WebUSB Pairing & Real .cu8 Capture File Loading
   const handlePairWebUsb = async () => {
     setPairingBusy(true);
-    setHardwareDiagnostics((prev) => ({ ...prev, state: 'connecting' }));
+    setIsPlaying(false);
+    if (usbDriverRef.current?.isOpen()) {
+      await usbDriverRef.current.close();
+    }
+    cu8BufferRef.current = null;
+    dspRef.current?.clearTelemetry();
+    setRdsState(IDLE_RDS);
+    setHardwareDiagnostics((prev) => ({ ...prev, state: 'connecting', connected: false }));
+
     const diag = await usbDriverRef.current!.pairAndOpen(
       graph.centerFreqHz,
       graph.sampleRateHz,
       graph.rfGainDb
     );
-    cu8BufferRef.current = null;
     setHardwareDiagnostics(diag);
     if (diag.connected) {
+      dspRef.current?.resetTransientState();
       setIsPlaying(true);
       void dspRef.current?.audioSink.ensureStarted();
       setHardwareModalOpen(false);
@@ -612,9 +630,9 @@ export default function App() {
   };
 
   const handleDisconnect = async () => {
+    setIsPlaying(false);
     await usbDriverRef.current!.close();
     cu8BufferRef.current = null;
-    setIsPlaying(false);
     dspRef.current?.clearTelemetry();
     setRdsState(IDLE_RDS);
     setHardwareDiagnostics(usbDriverRef.current!.getDiagnostics('disconnected'));
@@ -622,10 +640,12 @@ export default function App() {
   };
 
   const handleLoadCu8Capture = async (file: File) => {
+    setIsPlaying(false);
     await usbDriverRef.current!.close();
     const buf = await file.arrayBuffer();
     const bytes = new Uint8Array(buf);
     if (bytes.length < 4096) return;
+    dspRef.current?.clearTelemetry();
     cu8BufferRef.current = { bytes, offset: 0, name: file.name };
     setHardwareDiagnostics({
       supported: RtlSdrWebUsbDriver.isWebUsbSupported(),
@@ -652,6 +672,12 @@ export default function App() {
       setHardwareModalOpen(true);
       return;
     }
+    if (hardwareDiagnostics.state === 'connected' && !usbDriverRef.current?.isOpen()) {
+      setHardwareDiagnostics(usbDriverRef.current!.getDiagnostics('disconnected'));
+      setHardwareModalOpen(true);
+      return;
+    }
+    dspRef.current?.resetTransientState();
     setIsPlaying(true);
     void dspRef.current?.audioSink.ensureStarted();
   };
@@ -661,12 +687,18 @@ export default function App() {
       setHardwareModalOpen(true);
       return;
     }
+    if (hardwareDiagnostics.state === 'connected' && !usbDriverRef.current?.isOpen()) {
+      setHardwareDiagnostics(usbDriverRef.current!.getDiagnostics('disconnected'));
+      setHardwareModalOpen(true);
+      return;
+    }
     dspRef.current?.rdsDecoder.reset();
+    dspRef.current?.resetTransientState();
     setIsPlaying(true);
     void dspRef.current?.audioSink.ensureStarted();
     if (usbDriverRef.current?.isOpen()) {
       void usbDriverRef.current
-        .resync(graph.centerFreqHz, graph.sampleRateHz, graph.rfGainDb)
+        .resync(graph.centerFreqHz, graph.sampleRateHz, graph.rfGainDb, true)
         .then(() => {
           if (usbDriverRef.current?.isOpen()) {
             setHardwareDiagnostics(usbDriverRef.current.getDiagnostics('connected'));

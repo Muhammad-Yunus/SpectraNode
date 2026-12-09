@@ -90,9 +90,13 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       const raw = telemetryRef.current.fftDbm;
       const smooth = smoothedFftRef.current;
       const alpha = 1 - fftSmoothing;
-      if (hardwareConnected && isPlaying) {
+      if (!hardwareConnected) {
+        smooth.fill(-105);
+      } else if (isPlaying) {
         for (let i = 0; i < 2048; i++) {
-          smooth[i] = smooth[i] * fftSmoothing + raw[i] * alpha;
+          const v = raw[i];
+          const prev = Number.isFinite(smooth[i]) ? smooth[i] : -105;
+          smooth[i] = Number.isFinite(v) ? prev * fftSmoothing + v * alpha : prev;
         }
       }
 
