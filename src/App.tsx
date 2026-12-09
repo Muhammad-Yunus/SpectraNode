@@ -239,7 +239,7 @@ export default function App() {
           snrDb: Number(snrDb.toFixed(1)),
           status: srcStatus,
           metadata: rds.locked
-            ? `SR ${(p.sampleRateHz / 1e6).toFixed(2)} MSPS • PS: ${rds.ps} | PI: ${rds.pi}`
+            ? `PS: ${rds.ps} | PI: ${rds.pi} • ${pllTag}${adcTag}`
             : `${(p.sampleRateHz / 1e6).toFixed(2)} MSPS • ${pllTag}${adcTag}`,
         },
         {
@@ -637,13 +637,34 @@ export default function App() {
     setHardwareDiagnostics((prev) => ({ ...prev, ppmCorrection: ppm }));
   };
 
-  const handlePlayOrRun = () => {
+  const handlePlay = () => {
     if (!hardwareDiagnostics.connected) {
       setHardwareModalOpen(true);
       return;
     }
     setIsPlaying(true);
     void dspRef.current?.audioSink.ensureStarted();
+  };
+
+  const handleReSyncHardware = () => {
+    if (!hardwareDiagnostics.connected) {
+      setHardwareModalOpen(true);
+      return;
+    }
+    dspRef.current?.clearTelemetry();
+    setIsPlaying(true);
+    void dspRef.current?.audioSink.ensureStarted();
+    if (usbDriverRef.current?.isOpen()) {
+      void usbDriverRef.current
+        .setSampleRate(graph.sampleRateHz)
+        .then(() => usbDriverRef.current!.setCenterFreq(graph.centerFreqHz))
+        .then(() => usbDriverRef.current!.setGain(graph.rfGainDb))
+        .then(() => {
+          if (usbDriverRef.current?.isOpen()) {
+            setHardwareDiagnostics(usbDriverRef.current.getDiagnostics('connected'));
+          }
+        });
+    }
   };
 
   const selectedNode = graph.nodes.find((n) => n.id === selectedNodeId) || null;
@@ -663,9 +684,9 @@ export default function App() {
         onChangeGain={handleChangeGain}
         onChangeBandwidth={handleChangeBandwidth}
         onSelectPreset={handleSelectPreset}
-        onPlay={handlePlayOrRun}
+        onPlay={handlePlay}
         onPause={() => setIsPlaying(false)}
-        onRunGraph={handlePlayOrRun}
+        onRunGraph={handleReSyncHardware}
         onSearchChange={setSearchQuery}
         onOpenHardwareModal={() => setHardwareModalOpen(true)}
         onSaveGraph={handleSaveGraph}

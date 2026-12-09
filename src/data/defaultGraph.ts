@@ -4,7 +4,7 @@ export const DEFAULT_GRAPH_CONFIG: DspGraphConfig = {
   version: '1.2',
   centerFreqHz: 104300000,
   sampleRateHz: 2400000,
-  rfGainDb: 32.8,
+  rfGainDb: 'auto',
   bandwidthHz: 150000,
   centerOffsetHz: 0,
   nodes: [
@@ -21,7 +21,7 @@ export const DEFAULT_GRAPH_CONFIG: DspGraphConfig = {
       params: {
         centerFreqHz: 104300000,
         sampleRateHz: 2400000,
-        rfGainDb: 32.8,
+        rfGainDb: 'auto',
       },
     },
     {

@@ -114,6 +114,7 @@ export class RdsBasebandDecoder {
   private bitCounter = 0;
   private blockState: 0 | 1 | 2 | 3 = 0; // A, B, C, D
   private blocks = new Uint16Array(4);
+  private preSyncA = false;
   private synced = false;
   private badCrcStreak = 0;
   private crcValidCount = 0;
@@ -156,6 +157,7 @@ export class RdsBasebandDecoder {
   }
 
   reset(): void {
+    this.preSyncA = false;
     this.synced = false;
     this.crcValidCount = 0;
     this.badCrcStreak = 0;
@@ -242,14 +244,28 @@ export class RdsBasebandDecoder {
     this.bitCounter++;
 
     if (!this.synced) {
-      const syn = RdsBasebandDecoder.computeSyndrome(this.shiftReg);
-      if (syn === RdsBasebandDecoder.OFFSET_A) {
-        this.blocks[0] = (this.shiftReg >>> 10) & 0xffff;
+      if (!this.preSyncA) {
+        const syn = RdsBasebandDecoder.computeSyndrome(this.shiftReg);
+        if (syn === RdsBasebandDecoder.OFFSET_A) {
+          this.blocks[0] = (this.shiftReg >>> 10) & 0xffff;
+          this.preSyncA = true;
+          this.bitCounter = 0;
+        }
+        return;
+      }
+
+      if (this.bitCounter < 26) return;
+      this.bitCounter = 0;
+      const synB = RdsBasebandDecoder.computeSyndrome(this.shiftReg);
+      if (synB === RdsBasebandDecoder.OFFSET_B) {
+        this.blocks[1] = (this.shiftReg >>> 10) & 0xffff;
         this.synced = true;
-        this.blockState = 1;
-        this.bitCounter = 0;
+        this.preSyncA = false;
+        this.blockState = 2;
         this.badCrcStreak = 0;
-        this.crcValidCount++;
+        this.crcValidCount += 2;
+      } else {
+        this.preSyncA = false;
       }
       return;
     }

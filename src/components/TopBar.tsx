@@ -5,7 +5,9 @@ import {
   FolderOpen,
   Pause,
   Play,
+  RotateCcw,
   Search,
+  Usb,
 } from 'lucide-react';
 import { getBandLabel, RF_PRESETS } from '../data/defaultGraph';
 import { R820T_GAIN_STEPS_DB } from '../hardware/rtlsdrWebUsb';
@@ -394,11 +396,25 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         <button
           type="button"
-          onClick={onRunGraph}
+          onClick={hardwareDiagnostics.connected ? onRunGraph : onOpenHardwareModal}
+          title={
+            hardwareDiagnostics.connected
+              ? 'Reset DSP Buffers & Re-Sync RTL-SDR Tuner'
+              : 'Pair RTL-SDR Blog V3 via WebUSB'
+          }
           className="h-[32px] px-3 rounded-[8px] bg-[#EEF2FF] border border-[#C7D2FE] hover:bg-[#E0E7FF] text-[#3730A3] text-[12px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
         >
-          <Play size={11} className="fill-current" />
-          <span>{hardwareDiagnostics.connected ? 'Run Graph' : 'Connect & Run'}</span>
+          {hardwareDiagnostics.connected ? (
+            <>
+              <RotateCcw size={12} />
+              <span>Re-Sync V3</span>
+            </>
+          ) : (
+            <>
+              <Usb size={12} />
+              <span>Pair RTL-SDR</span>
+            </>
+          )}
         </button>
 
         <input

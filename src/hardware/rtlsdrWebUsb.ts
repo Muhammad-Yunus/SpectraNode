@@ -114,7 +114,7 @@ export class RtlSdrWebUsbDriver {
   private r820tRegs = new Uint8Array(R820T_INIT_REGS);
   private tunerI2cAddr = R820T_I2C_ADDR;
   private tunerXtalFreq = RTL_XTAL_FREQ;
-  private detectedTuner = 'Rafael Micro R820T2';
+  private detectedTuner = 'RTL-SDR Blog V3 (R820T2 @ 28.8 MHz)';
   private pllLocked = false;
   private adcSummary = 'Awaiting IQ packets';
 
@@ -126,7 +126,7 @@ export class RtlSdrWebUsbDriver {
 
   private currentSampleRate = 2400000;
   private currentCenterFreq = 104300000;
-  private currentGainDb: number | 'auto' = 32.8;
+  private currentGainDb: number | 'auto' = 'auto';
   private ppmCorrection = 0;
 
   constructor() {
@@ -188,7 +188,7 @@ export class RtlSdrWebUsbDriver {
       state: error ? 'error' : overrideState ?? 'disconnected',
       connected: false,
       deviceName: 'No RTL-SDR Dongle Connected',
-      tunerChip: 'Awaiting WebUSB Pair (RTL2832U + R820T2/R828D)',
+      tunerChip: 'Default: RTL-SDR Blog V3 (RTL2832U + R820T2)',
       ppmCorrection: this.ppmCorrection,
       errorTitle: error?.title,
       errorDetail: error?.detail,
@@ -516,16 +516,15 @@ export class RtlSdrWebUsbDriver {
         this.tunerI2cAddr = R820T_I2C_ADDR;
         this.tunerXtalFreq = RTL_XTAL_FREQ;
         chipId = r820Probe;
-        this.detectedTuner = `Rafael Micro R820T/R820T2 @ 0x34 (ID 0x${chipId.toString(16)})`;
+        this.detectedTuner = `RTL-SDR V3 / R820T2 @ 0x34 (ID 0x${chipId.toString(16)})`;
       } else {
         const r828Probe = await this.tryProbeI2c(R828D_I2C_ADDR, 0x00);
         if (r828Probe === 0x69 || r828Probe === 0x96) {
           this.tunerI2cAddr = R828D_I2C_ADDR;
           this.tunerXtalFreq = R828D_XTAL_FREQ;
           chipId = r828Probe;
-          this.detectedTuner = `Rafael Micro R828D (Blog V4) @ 0x74 (ID 0x${chipId.toString(16)})`;
+          this.detectedTuner = `RTL-SDR V4 / R828D @ 0x74 (ID 0x${chipId.toString(16)})`;
         } else {
-          // Probe other common RTL-SDR tuners for accurate diagnostics
           const e4k = await this.tryProbeI2c(0xc8, 0x02);
           const fc = await this.tryProbeI2c(0xc6, 0x00);
           if (e4k === 0x40) {
@@ -535,11 +534,11 @@ export class RtlSdrWebUsbDriver {
           } else if (r820Probe !== null) {
             this.tunerI2cAddr = R820T_I2C_ADDR;
             this.tunerXtalFreq = RTL_XTAL_FREQ;
-            this.detectedTuner = `R820T Compatible @ 0x34 (ID 0x${r820Probe.toString(16)})`;
+            this.detectedTuner = `RTL-SDR V3 / R820T2 @ 0x34 (ID 0x${r820Probe.toString(16)})`;
           } else {
             this.tunerI2cAddr = R820T_I2C_ADDR;
             this.tunerXtalFreq = RTL_XTAL_FREQ;
-            this.detectedTuner = 'Tuner I2C Probe Unresponsive';
+            this.detectedTuner = 'RTL-SDR V3 Default (I2C Probe Unresponsive)';
           }
         }
       }
@@ -562,8 +561,20 @@ export class RtlSdrWebUsbDriver {
       await this.writeR820TMasked(0x1a, 0x30, 0x30); // div_buf_cur
       await this.writeR820TMasked(0x0a, 0x40, 0x60); // filter_cur
 
+      // Run R820T2 internal IF filter & VCO calibration (librtlsdr r82xx_calibrate)
+      await this.writeR820TMasked(0x0b, 0x60, 0x60);
+      await this.writeR820TMasked(0x0f, 0x04, 0x04);
+      await this.programPllRegisters(56000000);
+      await this.writeR820TMasked(0x0b, 0x10, 0x10);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await this.writeR820TMasked(0x0b, 0x00, 0x10);
+      const calRegs = await this.i2cReadR82xx(5);
+      const calCode = calRegs.length >= 5 && (calRegs[4] & 0x0f) !== 0 ? calRegs[4] & 0x0f : 0x06;
+      await this.writeR820TMasked(0x0a, calCode, 0x0f);
+      await this.writeR820TMasked(0x0f, 0x00, 0x04);
+      await this.writeR820TMasked(0x0b, 0x6b, 0xef);
+
       if (this.tunerI2cAddr === R828D_I2C_ADDR) {
-        // R828D air-in RF path selection
         await this.writeR820TMasked(0x05, 0x00, 0x20);
         await this.writeR820TMasked(0x06, 0x00, 0x40);
       }
@@ -618,53 +629,56 @@ export class RtlSdrWebUsbDriver {
     await this.writeR820TMasked(0x09, 0x00, 0x3f); // image_r
   }
 
+  private async programPllRegisters(loFreqHz: number): Promise<void> {
+    const xtalCorrected = this.tunerXtalFreq * (1 + this.ppmCorrection / 1e6);
+
+    await this.writeR820TMasked(0x1a, 0x00, 0x0c);
+    await this.writeR820TMasked(0x12, 0x80, 0xe0);
+
+    let mixDiv = 2;
+    let divNum = 0;
+    const vcoMin = 1770000000;
+    while (mixDiv <= 64) {
+      if (loFreqHz * mixDiv >= vcoMin) break;
+      mixDiv <<= 1;
+      divNum++;
+    }
+
+    const vcoFreq = loFreqHz * mixDiv;
+    const nint = Math.floor(vcoFreq / (2 * xtalCorrected));
+    const vcoFra = vcoFreq - 2 * xtalCorrected * nint;
+    const sdm = Math.floor((65536 * vcoFra) / (2 * xtalCorrected)) & 0xffff;
+
+    const ni = Math.floor((nint - 13) / 4);
+    const si = (nint - 13) % 4;
+
+    await this.writeR820TMasked(0x10, divNum << 5, 0xe0);
+    await this.writeR820TMasked(0x10, 0x00, 0x10);
+    await this.writeR820TReg(0x14, (ni & 0x3f) | ((si & 0x03) << 6));
+    await this.writeR820TMasked(0x12, sdm === 0 ? 0x08 : 0x00, 0x08);
+    await this.writeR820TReg(0x15, sdm & 0xff);
+    await this.writeR820TReg(0x16, (sdm >> 8) & 0xff);
+
+    await new Promise((resolve) => setTimeout(resolve, 6));
+    let regs = await this.i2cReadR82xx(3);
+    this.pllLocked = regs.length >= 3 && (regs[2] & 0x40) !== 0;
+    if (!this.pllLocked) {
+      await this.writeR820TMasked(0x12, 0x60, 0xe0);
+      await new Promise((resolve) => setTimeout(resolve, 6));
+      regs = await this.i2cReadR82xx(3);
+      this.pllLocked = regs.length >= 3 && (regs[2] & 0x40) !== 0;
+    }
+  }
+
   private async setCenterFreqInternal(freqHz: number): Promise<void> {
     this.currentCenterFreq = freqHz;
     if (!this.isOpen()) return;
 
-    const xtalCorrected = this.tunerXtalFreq * (1 + this.ppmCorrection / 1e6);
     const loFreq = freqHz + R820T_IF_FREQ;
     await this.setI2cRepeater(true);
     try {
       await this.setMux(freqHz);
-
-      // Set PLL auto-tune and initial VCO current
-      await this.writeR820TMasked(0x1a, 0x00, 0x0c);
-      await this.writeR820TMasked(0x12, 0x80, 0xe0);
-
-      let mixDiv = 2;
-      let divNum = 0;
-      const vcoMin = 1770000000;
-      while (mixDiv <= 64) {
-        if (loFreq * mixDiv >= vcoMin) break;
-        mixDiv <<= 1;
-        divNum++;
-      }
-
-      const vcoFreq = loFreq * mixDiv;
-      const nint = Math.floor(vcoFreq / (2 * xtalCorrected));
-      const vcoFra = vcoFreq - 2 * xtalCorrected * nint;
-      const sdm = Math.floor((65536 * vcoFra) / (2 * xtalCorrected)) & 0xffff;
-
-      const ni = Math.floor((nint - 13) / 4);
-      const si = (nint - 13) % 4;
-
-      await this.writeR820TMasked(0x10, divNum << 5, 0xe0);
-      await this.writeR820TMasked(0x10, 0x00, 0x10); // refdiv2 = 0
-      await this.writeR820TReg(0x14, (ni & 0x3f) | ((si & 0x03) << 6));
-      await this.writeR820TMasked(0x12, sdm === 0 ? 0x08 : 0x00, 0x08);
-      await this.writeR820TReg(0x15, sdm & 0xff);
-      await this.writeR820TReg(0x16, (sdm >> 8) & 0xff);
-
-      await new Promise((resolve) => setTimeout(resolve, 6));
-      let regs = await this.i2cReadR82xx(3);
-      this.pllLocked = regs.length >= 3 && (regs[2] & 0x40) !== 0;
-      if (!this.pllLocked) {
-        await this.writeR820TMasked(0x12, 0x60, 0xe0);
-        await new Promise((resolve) => setTimeout(resolve, 6));
-        regs = await this.i2cReadR82xx(3);
-        this.pllLocked = regs.length >= 3 && (regs[2] & 0x40) !== 0;
-      }
+      await this.programPllRegisters(loFreq);
     } finally {
       await this.setI2cRepeater(false);
     }
@@ -774,7 +788,7 @@ export class RtlSdrWebUsbDriver {
             iqOut[i] = centered / 127.5;
           }
 
-          if (++statCounter >= 24 && len > 0) {
+          if (++statCounter >= 4 && len > 0) {
             statCounter = 0;
             const rmsLsb = Math.sqrt(sqAcc / len);
             this.adcSummary = `ADC ${minB}..${maxB} (RMS ${rmsLsb.toFixed(1)} LSB)`;

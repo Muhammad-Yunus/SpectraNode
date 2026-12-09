@@ -42,7 +42,7 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
       : diagnostics.state === 'capture_file'
       ? `Streaming RTL-SDR Capture (${diagnostics.captureFileName || '.cu8'})`
       : diagnostics.state === 'connecting'
-      ? 'Initializing RTL2832U + R820T2...'
+      ? 'Initializing RTL-SDR V3 (RTL2832U + R820T2)...'
       : 'Disconnected — No RTL2832U Device Paired';
 
   return (
@@ -58,7 +58,7 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
           <div className="flex items-center gap-2">
             <Usb size={17} className="text-[#2563EB]" />
             <h2 className="text-[14px] font-bold text-[#0F172A]">
-              RTL-SDR Hardware Interface (WebUSB RTL2832U)
+              RTL-SDR Blog V3 Hardware Interface (WebUSB RTL2832U)
             </h2>
           </div>
           <button
