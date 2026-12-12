@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  Download,
   SlidersHorizontal,
   Trash2,
   X,
@@ -19,6 +20,8 @@ import {
   GeoTrackerSnapshot,
   HardwareDiagnostics,
   RdsDecodedFrame,
+  RtlDirectSamplingMode,
+  ToneDecoderSnapshot,
 } from '../types/dsp';
 
 interface BlockPropertiesDrawerProps {
@@ -30,13 +33,18 @@ interface BlockPropertiesDrawerProps {
   sampleRateHz: number;
   rfGainDb: number | 'auto';
   ppmCorrection: number;
+  directSamplingMode: RtlDirectSamplingMode;
+  biasTeeEnabled: boolean;
   bandwidthHz: number;
   centerOffsetHz: number;
   hardwareDiagnostics: HardwareDiagnostics;
   rdsState: RdsDecodedFrame;
   trackerState: GeoTrackerSnapshot;
+  toneSnapshot: ToneDecoderSnapshot;
   lastSnrDb: number;
   recordedBytes: number;
+  wavBytes: number;
+  aptImageLines: number;
   onClose: () => void;
   onSelectNode: (id: string) => void;
   onDeleteNode: (id: string) => void;
@@ -45,6 +53,12 @@ interface BlockPropertiesDrawerProps {
   onChangeSampleRate: (hz: number) => void;
   onChangeGain: (gain: number | 'auto') => void;
   onChangePpm: (ppm: number) => void;
+  onChangeDirectSampling: (mode: RtlDirectSamplingMode) => void;
+  onChangeBiasTee: (enabled: boolean) => void;
+  onDownloadWav: () => void;
+  onClearWav: () => void;
+  onDownloadAptPng: () => void;
+  onSelectPfbChannel: (nodeId: string, chIndex: number, offsetHz: number) => void;
   onOpenHardwareModal: () => void;
 }
 
@@ -144,13 +158,18 @@ export const BlockPropertiesDrawer: React.FC<BlockPropertiesDrawerProps> = ({
   sampleRateHz,
   rfGainDb,
   ppmCorrection,
+  directSamplingMode,
+  biasTeeEnabled,
   bandwidthHz,
   centerOffsetHz,
   hardwareDiagnostics,
   rdsState,
   trackerState,
+  toneSnapshot,
   lastSnrDb,
   recordedBytes,
+  wavBytes,
+  aptImageLines,
   onClose,
   onSelectNode,
   onDeleteNode,
@@ -159,6 +178,12 @@ export const BlockPropertiesDrawer: React.FC<BlockPropertiesDrawerProps> = ({
   onChangeSampleRate,
   onChangeGain,
   onChangePpm,
+  onChangeDirectSampling,
+  onChangeBiasTee,
+  onDownloadWav,
+  onClearWav,
+  onDownloadAptPng,
+  onSelectPfbChannel,
   onOpenHardwareModal,
 }) => {
   if (!node) return null;
@@ -308,7 +333,7 @@ export const BlockPropertiesDrawer: React.FC<BlockPropertiesDrawerProps> = ({
                 <span className="text-[11.5px] text-slate-600">Tune Frequency (Hz)</span>
                 <input
                   type="number"
-                  min={24000000}
+                  min={directSamplingMode !== 'off' ? 500000 : 24000000}
                   max={1766000000}
                   step={1000}
                   value={centerFreqHz}
@@ -327,6 +352,30 @@ export const BlockPropertiesDrawer: React.FC<BlockPropertiesDrawerProps> = ({
                   { label: '2.4M', value: 2400000 },
                 ]}
               />
+              <SegmentedChoices
+                label="Direct Sampling (HF 0.5–28 MHz)"
+                value={directSamplingMode}
+                onChange={(v) => onChangeDirectSampling(v)}
+                options={[
+                  { label: 'Disabled', value: 'off' },
+                  { label: 'Q-Branch V3', value: 'q_branch' },
+                  { label: 'I-Branch', value: 'i_branch' },
+                ]}
+              />
+              <div className="flex items-center justify-between text-[11.5px]">
+                <span className="text-slate-600">4.5V Bias-T (GPIO 0)</span>
+                <button
+                  type="button"
+                  onClick={() => onChangeBiasTee(!biasTeeEnabled)}
+                  className={`px-2.5 py-1 rounded-[7px] border text-[11px] font-semibold cursor-pointer ${
+                    biasTeeEnabled
+                      ? 'bg-amber-50 border-amber-300 text-amber-800'
+                      : 'bg-slate-100 border-slate-200 text-slate-600'
+                  }`}
+                >
+                  {biasTeeEnabled ? 'ON (4.5V)' : 'OFF'}
+                </button>
+              </div>
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[11.5px]">
                   <span className="text-slate-600">Tuner RF Gain</span>
@@ -612,29 +661,75 @@ export const BlockPropertiesDrawer: React.FC<BlockPropertiesDrawerProps> = ({
             />
           )}
 
-          {node.kind === 'pfb_channelizer' && (
-            <div className="space-y-3">
-              <SegmentedChoices
-                label="Polyphase Channels (M)"
-                value={p.pfbChannels ?? 8}
-                onChange={(v) => update({ pfbChannels: v })}
-                options={[
-                  { label: '4 ch', value: 4 },
-                  { label: '8 ch', value: 8 },
-                  { label: '16 ch', value: 16 },
-                ]}
-              />
-              <ParamSlider
-                label="Sub-Channel Width"
-                valueLabel={`${((p.bandwidthHz ?? 25000) / 1000).toFixed(1)} kHz`}
-                min={6250}
-                max={100000}
-                step={6250}
-                value={p.bandwidthHz ?? 25000}
-                onChange={(v) => update({ bandwidthHz: v })}
-              />
-            </div>
-          )}
+          {node.kind === 'pfb_channelizer' && (() => {
+            const m = p.pfbChannels ?? 8;
+            const selectedCh = p.pfbSelectedChannel ?? Math.floor(m / 2);
+            const stepHz = sampleRateHz / m;
+            return (
+              <div className="space-y-3">
+                <SegmentedChoices
+                  label="Polyphase Channels (M)"
+                  value={m}
+                  onChange={(v) => update({ pfbChannels: v })}
+                  options={[
+                    { label: '4 ch', value: 4 },
+                    { label: '8 ch', value: 8 },
+                    { label: '16 ch', value: 16 },
+                  ]}
+                />
+                <ParamSlider
+                  label="Sub-Channel Width"
+                  valueLabel={`${((p.bandwidthHz ?? 25000) / 1000).toFixed(1)} kHz`}
+                  min={6250}
+                  max={100000}
+                  step={6250}
+                  value={p.bandwidthHz ?? 25000}
+                  onChange={(v) => update({ bandwidthHz: v })}
+                />
+                <div className="space-y-1.5">
+                  <div className="text-[11px] text-slate-500">
+                    Click Sub-Channel to Monitor Offset
+                  </div>
+                  <div className="space-y-1 max-h-[160px] overflow-y-auto dsp-scroll">
+                    {Array.from({ length: m }, (_, idx) => {
+                      const offsetHz = Math.round((idx - (m - 1) / 2) * stepHz);
+                      const dbm = toneSnapshot.pfbChannelDbm[idx] ?? -105;
+                      const pct = Math.max(4, Math.min(100, ((dbm + 105) / 80) * 100));
+                      const active = selectedCh === idx;
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => onSelectPfbChannel(node.id, idx, offsetHz)}
+                          className={`w-full px-2 py-1 rounded-[6px] border text-left transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-indigo-50 border-indigo-300'
+                              : 'bg-slate-50 border-slate-200 hover:bg-white'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between text-[10px] font-mono-tabular mb-0.5">
+                            <span className="font-semibold text-slate-800">
+                              Ch {idx} ({offsetHz >= 0 ? '+' : ''}
+                              {(offsetHz / 1000).toFixed(0)} kHz)
+                            </span>
+                            <span className="text-slate-600">{dbm.toFixed(1)} dBm</span>
+                          </div>
+                          <div className="w-full h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${
+                                active ? 'bg-indigo-600' : 'bg-sky-500'
+                              }`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {(node.kind === 'windowing' || node.kind === 'fft_ifft') && (
             <div className="space-y-3">
@@ -1056,21 +1151,119 @@ export const BlockPropertiesDrawer: React.FC<BlockPropertiesDrawerProps> = ({
               />
               <div className="flex items-center justify-between text-[11.5px]">
                 <span className="text-slate-600">Web Audio Sample Rate</span>
-                <span className="font-mono-tabular font-semibold text-slate-900">48,000 Hz</span>
+                <span className="font-mono-tabular font-semibold text-slate-900">48,000 Hz Stereo</span>
+              </div>
+              <div className="p-2.5 rounded-[9px] bg-slate-50 border border-slate-200 space-y-2 text-[11px]">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-700">16-bit PCM .WAV Recorder</span>
+                  <span className="font-mono-tabular text-slate-600">
+                    {(wavBytes / (1024 * 1024)).toFixed(2)} MB
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => update({ wavRecordingEnabled: !(p.wavRecordingEnabled ?? false) })}
+                    className={`flex-1 py-1.5 px-2.5 rounded-[7px] border font-semibold cursor-pointer ${
+                      p.wavRecordingEnabled
+                        ? 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                        : 'bg-[#EEF2FF] border-[#C7D2FE] text-[#3730A3] hover:bg-[#E0E7FF]'
+                    }`}
+                  >
+                    {p.wavRecordingEnabled ? '■ Stop WAV Rec' : '● Record WAV'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={wavBytes === 0}
+                    onClick={onDownloadWav}
+                    title="Download 16-bit Stereo .wav"
+                    className="p-1.5 rounded-[7px] border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-700 cursor-pointer"
+                  >
+                    <Download size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={wavBytes === 0}
+                    onClick={onClearWav}
+                    title="Clear WAV buffer"
+                    className="p-1.5 rounded-[7px] border border-slate-200 bg-white hover:bg-rose-50 disabled:opacity-40 text-slate-500 hover:text-rose-600 cursor-pointer"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
               </div>
             </div>
           )}
 
           {node.kind === 's_meter' && (
-            <ParamSlider
-              label="Peak Hold Integration"
-              valueLabel={`${p.sMeterHoldMs ?? 250} ms`}
-              min={50}
-              max={1000}
-              step={50}
-              value={p.sMeterHoldMs ?? 250}
-              onChange={(v) => update({ sMeterHoldMs: v })}
-            />
+            <div className="space-y-3">
+              <div className="p-2.5 rounded-[9px] bg-slate-900 text-white space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10.5px] text-slate-400">Calibrated IARU Meter</span>
+                  <span className="font-mono-tabular text-[15px] font-bold text-emerald-400">
+                    {hardwareDiagnostics.connected ? toneSnapshot.sMeterLabel : 'S0'}
+                  </span>
+                </div>
+                <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-emerald-500 via-amber-400 to-rose-500 transition-all duration-150"
+                    style={{
+                      width: `${Math.max(
+                        4,
+                        Math.min(100, ((toneSnapshot.sMeterDbm + 125) / 85) * 100)
+                      )}%`,
+                    }}
+                  />
+                </div>
+                <div className="text-right font-mono-tabular text-[11px] text-sky-300">
+                  {hardwareDiagnostics.connected
+                    ? `${toneSnapshot.sMeterDbm.toFixed(1)} dBm`
+                    : 'Standby'}
+                </div>
+              </div>
+              <ParamSlider
+                label="Peak Hold Integration"
+                valueLabel={`${p.sMeterHoldMs ?? 250} ms`}
+                min={50}
+                max={1000}
+                step={50}
+                value={p.sMeterHoldMs ?? 250}
+                onChange={(v) => update({ sMeterHoldMs: v })}
+              />
+            </div>
+          )}
+
+          {node.kind === 'ctcss_dcs_decoder' && (
+            <div className="space-y-2 text-[11.5px]">
+              <div className="p-2.5 rounded-[9px] bg-slate-900 text-white flex items-center justify-between">
+                <span className="text-slate-400 text-[11px]">Detected PL / CTCSS</span>
+                <span className="font-mono-tabular text-[14px] font-bold text-emerald-400">
+                  {toneSnapshot.ctcssHz ? `${toneSnapshot.ctcssHz.toFixed(1)} Hz` : 'Scanning...'}
+                </span>
+              </div>
+              <div className="text-[10.5px] text-slate-500">
+                Real-time 39-tone Goertzel sub-audible detector (67.0 – 250.3 Hz) on audio output.
+              </div>
+            </div>
+          )}
+
+          {node.kind === 'dtmf_decoder' && (
+            <div className="space-y-2 text-[11.5px]">
+              <div className="p-2.5 rounded-[9px] bg-slate-900 text-white space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400 text-[11px]">Active Key</span>
+                  <span className="font-mono-tabular text-[15px] font-bold text-amber-300">
+                    {toneSnapshot.dtmfActiveDigit ?? '—'}
+                  </span>
+                </div>
+                <div className="font-mono-tabular text-[12px] text-sky-300 break-all">
+                  History: {toneSnapshot.dtmfDigits || '(none decoded)'}
+                </div>
+              </div>
+              <div className="text-[10.5px] text-slate-500">
+                4×4 Dual-Tone Multi-Frequency Goertzel matrix detector (697–1633 Hz).
+              </div>
+            </div>
           )}
 
           {node.kind === 'spectrum_averaging' && (
@@ -1264,6 +1457,15 @@ export const BlockPropertiesDrawer: React.FC<BlockPropertiesDrawerProps> = ({
                   {trackerState.aptLineCount} lines
                 </span>
               </div>
+              <button
+                type="button"
+                disabled={aptImageLines === 0}
+                onClick={onDownloadAptPng}
+                className="w-full py-1.5 px-3 rounded-[8px] border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-45 text-indigo-700 font-semibold text-[11.5px] flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Download size={13} />
+                <span>Export Weather Image PNG ({aptImageLines} lines)</span>
+              </button>
             </div>
           )}
 
@@ -1326,16 +1528,28 @@ export const BlockPropertiesDrawer: React.FC<BlockPropertiesDrawerProps> = ({
                 </span>
               </div>
               {trackerState.targets.length > 0 ? (
-                <div className="space-y-1 max-h-[120px] overflow-y-auto dsp-scroll">
+                <div className="space-y-1 max-h-[150px] overflow-y-auto dsp-scroll">
                   {trackerState.targets.map((t) => (
                     <div
                       key={t.id}
-                      className="flex items-center justify-between px-2 py-1 rounded bg-slate-50 border border-slate-200 font-mono-tabular text-[10.5px]"
+                      className="px-2 py-1.5 rounded bg-slate-50 border border-slate-200 font-mono-tabular text-[10.5px] space-y-0.5"
                     >
-                      <span className="font-semibold text-slate-800">{t.label}</span>
-                      <span className="text-slate-500">
-                        {t.lat.toFixed(2)}, {t.lon.toFixed(2)}
-                      </span>
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-800 truncate">{t.label}</span>
+                        <span className="text-slate-500 shrink-0">
+                          {t.lat.toFixed(3)}, {t.lon.toFixed(3)}
+                        </span>
+                      </div>
+                      {(t.altitudeFt !== undefined || t.speedKnots !== undefined) && (
+                        <div className="flex items-center justify-between text-[9.5px] text-slate-500">
+                          <span>
+                            {t.altitudeFt !== undefined ? `ALT ${t.altitudeFt.toLocaleString()} ft` : ''}
+                          </span>
+                          <span>
+                            {t.speedKnots !== undefined ? `${t.speedKnots} kt · HDG ${t.headingDeg}°` : ''}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>

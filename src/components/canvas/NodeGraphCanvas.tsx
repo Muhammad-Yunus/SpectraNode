@@ -17,6 +17,7 @@ import {
   GeoTrackerSnapshot,
   HardwareDiagnostics,
   RdsDecodedFrame,
+  ToneDecoderSnapshot,
 } from '../../types/dsp';
 import { validateWireConnection } from '../../dsp/dagValidator';
 import { DspNodeCard } from './DspNodeCard';
@@ -38,8 +39,13 @@ interface NodeGraphCanvasProps {
   hardwareDiagnostics: HardwareDiagnostics;
   dagAnalysis: DagAnalysisResult;
   recordedBytes: number;
+  wavBytes: number;
+  aptImageLines: number;
   onDownloadCu8: () => void;
   onClearCu8: () => void;
+  onDownloadWav: () => void;
+  onClearWav: () => void;
+  onDownloadAptPng: () => void;
   telemetryRef: React.MutableRefObject<{
     iqConstellation: Float32Array;
     rdsConstellation: Float32Array;
@@ -53,6 +59,7 @@ interface NodeGraphCanvasProps {
   }>;
   rdsState: RdsDecodedFrame;
   trackerState: GeoTrackerSnapshot;
+  toneSnapshot: ToneDecoderSnapshot;
   onSelectNode: (id: string | null) => void;
   onMoveNode: (id: string, x: number, y: number) => void;
   onUpdateNodeParams: (id: string, patch: Partial<DspNodeParams>) => void;
@@ -135,11 +142,17 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
   hardwareDiagnostics,
   dagAnalysis,
   recordedBytes,
+  wavBytes,
+  aptImageLines,
   onDownloadCu8,
   onClearCu8,
+  onDownloadWav,
+  onClearWav,
+  onDownloadAptPng,
   telemetryRef,
   rdsState,
   trackerState,
+  toneSnapshot,
   onSelectNode,
   onMoveNode,
   onUpdateNodeParams,
@@ -591,11 +604,17 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
                 dagIssues={dagAnalysis.nodeIssues[node.id]}
                 inputWireCompatibility={inputCompatibilityMap?.get(node.id)}
                 recordedBytes={recordedBytes}
+                wavBytes={wavBytes}
+                aptImageLines={aptImageLines}
                 onDownloadCu8={onDownloadCu8}
                 onClearCu8={onClearCu8}
+                onDownloadWav={onDownloadWav}
+                onClearWav={onClearWav}
+                onDownloadAptPng={onDownloadAptPng}
                 telemetryRef={telemetryRef}
                 rdsState={rdsState}
                 trackerState={trackerState}
+                toneSnapshot={toneSnapshot}
                 onSelect={onSelectNode}
                 onDragStart={handleNodeDragStart}
                 onUpdateParams={onUpdateNodeParams}

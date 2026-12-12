@@ -1,26 +1,31 @@
 import React, { useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { FrequencyBookmark } from '../types/dsp';
 
 interface FrequencyRulerProps {
   centerFreqHz: number;
+  minFreqHz?: number;
   centerOffsetHz: number;
   bandwidthHz: number;
+  bookmarks?: FrequencyBookmark[];
   onChangeFreqHz: (hz: number) => void;
+  onSelectBookmark?: (bookmark: FrequencyBookmark) => void;
 }
 
-const MIN_RTL_FREQ_HZ = 24_000_000;
+const DEFAULT_MIN_RTL_FREQ_HZ = 24_000_000;
 const MAX_RTL_FREQ_HZ = 1_766_000_000;
-
-function clampFreq(hz: number): number {
-  return Math.max(MIN_RTL_FREQ_HZ, Math.min(MAX_RTL_FREQ_HZ, Math.round(hz)));
-}
 
 export const FrequencyRuler: React.FC<FrequencyRulerProps> = ({
   centerFreqHz,
+  minFreqHz: minLimitHz = DEFAULT_MIN_RTL_FREQ_HZ,
   centerOffsetHz,
   bandwidthHz,
+  bookmarks = [],
   onChangeFreqHz,
+  onSelectBookmark,
 }) => {
+  const clampFreq = (hz: number): number =>
+    Math.max(minLimitHz, Math.min(MAX_RTL_FREQ_HZ, Math.round(hz)));
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [dragState, setDragState] = useState<{
     startX: number;
@@ -156,6 +161,30 @@ export const FrequencyRuler: React.FC<FrequencyRulerProps> = ({
             }}
             className="absolute top-[5px] h-[4px] bg-[#6366F1]/55 rounded-full pointer-events-none"
           />
+
+          {/* Project Frequency Bookmark Markers */}
+          {bookmarks
+            .filter((bm) => bm.freqHz >= minFreqHz && bm.freqHz <= maxFreqHz)
+            .map((bm) => {
+              const pct = freqToPct(bm.freqHz);
+              return (
+                <button
+                  key={bm.id}
+                  type="button"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (onSelectBookmark) onSelectBookmark(bm);
+                    else onChangeFreqHz(bm.freqHz);
+                  }}
+                  style={{ left: `${pct}%` }}
+                  title={`${bm.label} (${(bm.freqHz / 1e6).toFixed(3)} MHz • ${bm.modulation})`}
+                  className="absolute -top-[1px] -translate-x-1/2 px-1 py-[0.5px] rounded bg-amber-500 hover:bg-amber-600 text-white text-[8px] font-bold leading-none shadow-xs z-20 cursor-pointer"
+                >
+                  {bm.label.slice(0, 8)}
+                </button>
+              );
+            })}
 
           {/* Center Tuned Frequency Needle */}
           <div

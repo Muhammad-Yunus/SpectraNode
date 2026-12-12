@@ -5,6 +5,7 @@ export const projects = sqliteTable('projects', {
   name: text('name').notNull(),
   description: text('description').notNull().default(''),
   graphJson: text('graph_json').notNull(),
+  bookmarksJson: text('bookmarks_json').notNull().default('[]'),
   zoom: real('zoom').notNull().default(1),
   panX: real('pan_x').notNull().default(0),
   panY: real('pan_y').notNull().default(0),

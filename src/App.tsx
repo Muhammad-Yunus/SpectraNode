@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPresetPipelineGraph, DEFAULT_GRAPH_CONFIG } from './data/defaultGraph';
 import { AUDIO_DEMOD_KINDS, analyzeDspDag, isPathPassingThroughKind } from './dsp/dagValidator';
-import { DspProcessor, DspRunParams } from './dsp/dspEngine';
+import { DspRunParams } from './dsp/dspEngine';
+import { DspWorkerBridge } from './dsp/dspWorkerClient';
 import { RtlSdrWebUsbDriver } from './hardware/rtlsdrWebUsb';
 import {
   DspGraphConfig,
@@ -9,12 +10,16 @@ import {
   DspNodeParams,
   DspProject,
   DspWire,
+  FrequencyBookmark,
   GeoTrackerSnapshot,
   HardwareDiagnostics,
   PresetConfig,
   ProjectTemplateId,
   RdsDecodedFrame,
+  RtlDirectSamplingMode,
+  ScannerHit,
   SignalOverviewRow,
+  ToneDecoderSnapshot,
 } from './types/dsp';
 import { TopBar } from './components/TopBar';
 import { FrequencyRuler } from './components/FrequencyRuler';
@@ -72,6 +77,16 @@ const IDLE_TRACKER: GeoTrackerSnapshot = {
   targets: [],
 };
 
+const IDLE_TONE_SNAPSHOT: ToneDecoderSnapshot = {
+  ctcssHz: null,
+  dtmfDigits: '',
+  dtmfActiveDigit: null,
+  sMeterDbm: -115,
+  sMeterLabel: 'S0',
+  stereoPilotLocked: false,
+  pfbChannelDbm: [],
+};
+
 export default function App() {
   const [graph, setGraph] = useState<DspGraphConfig>(() => cloneDefaultGraph());
   const [isPlaying, setIsPlaying] = useState(false);
@@ -88,21 +103,39 @@ export default function App() {
   const [activeRailTab, setActiveRailTab] = useState<RailTab>(null);
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Settings
+  // Settings & Hardware Controls
   const [fftSmoothing, setFftSmoothing] = useState(0.58);
   const [waterfallPalette, setWaterfallPalette] = useState<'viridis' | 'plasma'>('viridis');
   const [ppmCorrection, setPpmCorrection] = useState(0);
+  const [directSamplingMode, setDirectSamplingMode] = useState<RtlDirectSamplingMode>('off');
+  const [biasTeeEnabled, setBiasTeeEnabled] = useState(false);
+  const [bookmarks, setBookmarks] = useState<FrequencyBookmark[]>([]);
+
+  // Auto RF Frequency Scanner
+  const [scannerActive, setScannerActive] = useState(false);
+  const [scannerStartMhz, setScannerStartMhz] = useState(88.0);
+  const [scannerStopMhz, setScannerStopMhz] = useState(108.0);
+  const [scannerStepKhz, setScannerStepKhz] = useState(200);
+  const [scannerSquelchDbm, setScannerSquelchDbm] = useState(-48);
+  const [scannerCurrentHz, setScannerCurrentHz] = useState(88_000_000);
+  const [scannerProgressPct, setScannerProgressPct] = useState(0);
+  const [scannerHits, setScannerHits] = useState<ScannerHit[]>([]);
+
   const latestRfConfigRef = useRef({
     centerFreqHz: graph.centerFreqHz,
     sampleRateHz: graph.sampleRateHz,
     rfGainDb: graph.rfGainDb,
     ppmCorrection,
+    directSamplingMode,
+    biasTeeEnabled,
   });
   latestRfConfigRef.current = {
     centerFreqHz: graph.centerFreqHz,
     sampleRateHz: graph.sampleRateHz,
     rfGainDb: graph.rfGainDb,
     ppmCorrection,
+    directSamplingMode,
+    biasTeeEnabled,
   };
 
   // SQLite Isolated Multi-Project Workspace State
@@ -127,28 +160,32 @@ export default function App() {
   // Optional real RTL-SDR .cu8 binary capture buffer (never synthetic)
   const cu8BufferRef = useRef<{ bytes: Uint8Array; offset: number; name: string } | null>(null);
 
-  // Real-time DSP Engine
-  const dspRef = useRef<DspProcessor | null>(null);
+  // Dedicated Web Worker DSP Engine
+  const dspRef = useRef<DspWorkerBridge | null>(null);
   if (!dspRef.current) {
-    dspRef.current = new DspProcessor();
+    dspRef.current = new DspWorkerBridge();
   }
 
   const telemetryRef = useRef({
-    iqConstellation: dspRef.current.iqConstellation,
-    rdsConstellation: dspRef.current.rdsConstellation,
-    audioWaveform: dspRef.current.audioWaveform,
-    filterResponseDb: dspRef.current.filterResponseDb,
-    fftDbm: dspRef.current.fftDbm,
-    filteredFftDbm: dspRef.current.filteredFftDbm,
-    audioFftDbm: dspRef.current.audioFftDbm,
-    aptScanline: dspRef.current.aptScanline,
+    iqConstellation: dspRef.current.telemetryBuffers.iqConstellation,
+    rdsConstellation: dspRef.current.telemetryBuffers.rdsConstellation,
+    audioWaveform: dspRef.current.telemetryBuffers.audioWaveform,
+    filterResponseDb: dspRef.current.telemetryBuffers.filterResponseDb,
+    fftDbm: dspRef.current.telemetryBuffers.fftDbm,
+    filteredFftDbm: dspRef.current.telemetryBuffers.filteredFftDbm,
+    audioFftDbm: dspRef.current.telemetryBuffers.audioFftDbm,
+    aptScanline: dspRef.current.telemetryBuffers.aptScanline,
     rds: IDLE_RDS,
   });
 
   const [rdsState, setRdsState] = useState<RdsDecodedFrame>(IDLE_RDS);
   const [trackerState, setTrackerState] = useState<GeoTrackerSnapshot>(IDLE_TRACKER);
+  const [toneSnapshot, setToneSnapshot] = useState<ToneDecoderSnapshot>(IDLE_TONE_SNAPSHOT);
   const [recordedBytes, setRecordedBytes] = useState(0);
+  const [wavBytes, setWavBytes] = useState(0);
+  const [aptImageLines, setAptImageLines] = useState(0);
   const lastSnrRef = useRef(0);
+  const lastPeakDbmRef = useRef(-105);
 
   // Directed Acyclic Graph structural & port signal-type analysis
   const dagAnalysis = useMemo(() => analyzeDspDag(graph), [graph]);
@@ -255,6 +292,12 @@ export default function App() {
     iqRecorderConnected: false,
     iqRecorderActive: false,
     iqRecorderSource: 'agc',
+    wavRecordingEnabled: false,
+    ctcssEnabled: false,
+    dtmfEnabled: false,
+    sMeterConnected: false,
+    pfbConnected: false,
+    pfbChannels: 8,
     isPlaying: false,
   });
 
@@ -298,6 +341,10 @@ export default function App() {
     const cwPeakNode = findActive('cw_peak_filter');
     const vadNode = findActive('vad_detector');
     const limiterNode = findActive('audio_limiter');
+    const ctcssNode = findActive('ctcss_dcs_decoder');
+    const dtmfNode = findActive('dtmf_decoder');
+    const sMeterNode = findActive('s_meter');
+    const pfbNode = findActive('pfb_channelizer');
     const iqRecorderNode = graph.nodes.find(
       (n) => n.kind === 'iq_recorder' && reachableFromSource.has(n.id)
     );
@@ -450,8 +497,15 @@ export default function App() {
       iqRecorderConnected: Boolean(iqRecorderNode),
       iqRecorderActive: Boolean(iqRecorderNode?.params.recordingEnabled),
       iqRecorderSource,
+      wavRecordingEnabled: Boolean(audioNode?.params.wavRecordingEnabled),
+      ctcssEnabled: Boolean(ctcssNode),
+      dtmfEnabled: Boolean(dtmfNode),
+      sMeterConnected: Boolean(sMeterNode),
+      pfbConnected: Boolean(pfbNode),
+      pfbChannels: pfbNode?.params.pfbChannels ?? 8,
       isPlaying,
     };
+    dspRef.current?.postParams(latestParamsRef.current);
 
     if (!hardwareDiagnostics.connected) {
       setOverviewRows(buildIdleOverview(graph));
@@ -586,6 +640,57 @@ export default function App() {
     []
   );
 
+  // Ensure Worker instance exists across StrictMode mount/unmount & dispose cleanly on unload
+  useEffect(() => {
+    if (!dspRef.current) {
+      dspRef.current = new DspWorkerBridge();
+      const b = dspRef.current.telemetryBuffers;
+      telemetryRef.current = {
+        iqConstellation: b.iqConstellation,
+        rdsConstellation: b.rdsConstellation,
+        audioWaveform: b.audioWaveform,
+        filterResponseDb: b.filterResponseDb,
+        fftDbm: b.fftDbm,
+        filteredFftDbm: b.filteredFftDbm,
+        audioFftDbm: b.audioFftDbm,
+        aptScanline: b.aptScanline,
+        rds: IDLE_RDS,
+      };
+    }
+    return () => {
+      dspRef.current?.dispose();
+      dspRef.current = null;
+    };
+  }, []);
+
+  // Subscribe to worker telemetry snapshots & throttle React overview updates (~180 ms)
+  const lastUiSyncRef = useRef(0);
+  useEffect(() => {
+    const dsp = dspRef.current;
+    if (!dsp) return;
+    dsp.setTelemetryCallback((summary) => {
+      telemetryRef.current.rds = summary.rds;
+      lastPeakDbmRef.current = summary.signalPowerDbm;
+      lastSnrRef.current = summary.snrDb;
+
+      const now = performance.now();
+      if (now - lastUiSyncRef.current > 180) {
+        lastUiSyncRef.current = now;
+        updateLiveOverview(summary.snrDb, summary.rds, summary.tracker);
+        setToneSnapshot(summary.toneSnapshot);
+        setRecordedBytes(summary.cu8Bytes);
+        setWavBytes(summary.wavBytes);
+        setAptImageLines(summary.aptImageLines);
+        if (usbDriverRef.current?.isOpen()) {
+          setHardwareDiagnostics(usbDriverRef.current.getDiagnostics('connected'));
+        }
+      }
+    });
+    return () => {
+      dsp.setTelemetryCallback(null);
+    };
+  }, [updateLiveOverview]);
+
   // Hot-plug disconnect, previously-paired WebUSB auto-reconnect (always stopped on fresh load), & clean unload
   useEffect(() => {
     let mounted = true;
@@ -593,9 +698,11 @@ export default function App() {
     usb.onDisconnect((diag) => {
       setHardwareDiagnostics(diag);
       setIsPlaying(false);
+      setScannerActive(false);
       dspRef.current?.clearTelemetry();
       setRdsState(IDLE_RDS);
       setTrackerState(IDLE_TRACKER);
+      setToneSnapshot(IDLE_TONE_SNAPSHOT);
     });
 
     const initialRf = { ...latestRfConfigRef.current };
@@ -606,6 +713,12 @@ export default function App() {
         const target = latestRfConfigRef.current;
         if (target.ppmCorrection !== 0 && usb.isOpen()) {
           await usb.setFreqCorrectionPpm(target.ppmCorrection);
+        }
+        if (target.directSamplingMode !== 'off' && usb.isOpen()) {
+          await usb.setDirectSampling(target.directSamplingMode);
+        }
+        if (target.biasTeeEnabled && usb.isOpen()) {
+          await usb.setBiasTee(true);
         }
         if (
           usb.isOpen() &&
@@ -641,7 +754,7 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Unlock browser Web Audio API on first user gesture when auto-reconnected stream is running
+  // Unlock browser Web Audio API on first user gesture when stream is running
   useEffect(() => {
     if (!isPlaying || !hardwareDiagnostics.connected) return;
     const sink = dspRef.current?.audioSink;
@@ -660,31 +773,22 @@ export default function App() {
     };
   }, [isPlaying, hardwareDiagnostics.connected]);
 
-  // Real-Time WebUSB Bulk IQ Pump (starts/stops cleanly with Play/Pause & connection state)
+  // Real-Time WebUSB Bulk IQ Pump (offloads DSP & FFT to dedicated Web Worker)
   useEffect(() => {
-    const dsp = dspRef.current!;
+    const dsp = dspRef.current;
     const usb = usbDriverRef.current!;
-    let lastUiSync = 0;
+    if (!dsp) return undefined;
 
     if (hardwareDiagnostics.state === 'connected' && usb.isOpen() && isPlaying) {
       dsp.resetTransientState();
+      dsp.postParams(latestParamsRef.current);
       usb.startStreaming((iqInterleaved, sampleCount) => {
         const p = latestParamsRef.current;
         if (!p.isPlaying) {
           dsp.audioSink.setEnabled(false);
           return;
         }
-        const snap = dsp.processIqBlock(iqInterleaved, sampleCount, p);
-        telemetryRef.current.rds = snap.rds;
-        const now = performance.now();
-        if (now - lastUiSync > 200) {
-          lastUiSync = now;
-          updateLiveOverview(snap.snrDb, snap.rds, snap.tracker);
-          setRecordedBytes(dsp.getRecordedByteCount());
-          if (usb.isOpen()) {
-            setHardwareDiagnostics(usb.getDiagnostics('connected'));
-          }
-        }
+        dsp.processIqBlock(iqInterleaved, sampleCount, p);
       });
       return () => {
         usb.stopStreaming();
@@ -694,14 +798,15 @@ export default function App() {
 
     dsp.audioSink.setEnabled(false);
     return undefined;
-  }, [hardwareDiagnostics.state, isPlaying, updateLiveOverview]);
+  }, [hardwareDiagnostics.state, isPlaying]);
 
   // Real .cu8 RTL-SDR Capture Playback Loop
   useEffect(() => {
-    const dsp = dspRef.current!;
-    let lastUiSync = 0;
+    const dsp = dspRef.current;
+    if (!dsp) return undefined;
 
     if (hardwareDiagnostics.state === 'capture_file' && cu8BufferRef.current && isPlaying) {
+      dsp.postParams(latestParamsRef.current);
       const floatBuf = new Float32Array(16384 * 2);
       const timer = window.setInterval(() => {
         const cap = cu8BufferRef.current;
@@ -716,14 +821,7 @@ export default function App() {
         }
         cap.offset = (cap.offset + byteCount) % cap.bytes.length;
 
-        const snap = dsp.processIqBlock(floatBuf, samplesPerChunk, p);
-        telemetryRef.current.rds = snap.rds;
-        const now = performance.now();
-        if (now - lastUiSync > 200) {
-          lastUiSync = now;
-          updateLiveOverview(snap.snrDb, snap.rds, snap.tracker);
-          setRecordedBytes(dsp.getRecordedByteCount());
-        }
+        dsp.processIqBlock(floatBuf, samplesPerChunk, p);
       }, 33);
       return () => window.clearInterval(timer);
     }
@@ -732,13 +830,14 @@ export default function App() {
       dsp.audioSink.setEnabled(false);
     }
     return undefined;
-  }, [hardwareDiagnostics.state, isPlaying, updateLiveOverview]);
+  }, [hardwareDiagnostics.state, isPlaying]);
 
   const applyProjectState = useCallback(
     (proj: DspProject) => {
       skipNextAutoSaveRef.current = true;
       setActiveProjectId(proj.id);
       setGraph(proj.graph);
+      setBookmarks(Array.isArray(proj.bookmarks) ? proj.bookmarks : []);
       setZoom(proj.zoom);
       setPan({ x: proj.panX, y: proj.panY });
       setFftSmoothing(proj.fftSmoothing);
@@ -746,12 +845,26 @@ export default function App() {
       setPpmCorrection(proj.ppmCorrection);
       setSelectedNodeId(null);
 
-      dspRef.current?.rdsDecoder.reset();
+      const srcNode = proj.graph.nodes.find((n) => n.kind === 'rtl_source');
+      const nextDirectSampling: RtlDirectSamplingMode =
+        srcNode?.params.directSamplingMode === 'i_branch' ||
+        srcNode?.params.directSamplingMode === 'q_branch'
+          ? srcNode.params.directSamplingMode
+          : 'off';
+      const nextBiasTee = Boolean(srcNode?.params.biasTeeEnabled);
+      setDirectSamplingMode(nextDirectSampling);
+      setBiasTeeEnabled(nextBiasTee);
+
+      dspRef.current?.resetRds();
       dspRef.current?.resetTransientState();
       dspRef.current?.clearRecordedCu8();
+      dspRef.current?.clearRecordedWav();
       setRecordedBytes(0);
+      setWavBytes(0);
+      setAptImageLines(0);
       setRdsState(IDLE_RDS);
       setTrackerState(IDLE_TRACKER);
+      setToneSnapshot(IDLE_TONE_SNAPSHOT);
 
       if ((!usbDriverRef.current?.isOpen() && !cu8BufferRef.current) || !isPlayingRef.current) {
         setOverviewRows(buildIdleOverview(proj.graph));
@@ -759,6 +872,8 @@ export default function App() {
 
       if (usbDriverRef.current?.isOpen()) {
         void usbDriverRef.current.setFreqCorrectionPpm(proj.ppmCorrection);
+        void usbDriverRef.current.setDirectSampling(nextDirectSampling);
+        void usbDriverRef.current.setBiasTee(nextBiasTee);
         void usbDriverRef.current
           .resync(
             proj.graph.centerFreqHz,
@@ -771,6 +886,12 @@ export default function App() {
               setHardwareDiagnostics(usbDriverRef.current.getDiagnostics('connected'));
             }
           });
+      } else {
+        setHardwareDiagnostics((prev) => ({
+          ...prev,
+          directSamplingMode: nextDirectSampling,
+          biasTeeEnabled: nextBiasTee,
+        }));
       }
     },
     [buildIdleOverview]
@@ -815,6 +936,7 @@ export default function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             graph,
+            bookmarks,
             zoom,
             panX: pan.x,
             panY: pan.y,
@@ -833,7 +955,7 @@ export default function App() {
         setProjectSyncState('error');
       }
     },
-    [graph, zoom, pan.x, pan.y, fftSmoothing, waterfallPalette, ppmCorrection]
+    [graph, bookmarks, zoom, pan.x, pan.y, fftSmoothing, waterfallPalette, ppmCorrection]
   );
 
   // Debounced auto-save for the currently active isolated project
@@ -850,6 +972,7 @@ export default function App() {
           ? {
               ...p,
               graph,
+              bookmarks,
               zoom,
               panX: pan.x,
               panY: pan.y,
@@ -880,6 +1003,7 @@ export default function App() {
   }, [
     activeProjectId,
     graph,
+    bookmarks,
     zoom,
     pan.x,
     pan.y,
@@ -974,7 +1098,7 @@ export default function App() {
   };
 
   // Hardware & RF Parameter Handlers
-  const handleChangeFreqHz = (hz: number) => {
+  const handleChangeFreqHz = useCallback((hz: number) => {
     setGraph((prev) => ({
       ...prev,
       centerFreqHz: hz,
@@ -982,7 +1106,7 @@ export default function App() {
         n.kind === 'rtl_source' ? { ...n, params: { ...n.params, centerFreqHz: hz } } : n
       ),
     }));
-    dspRef.current?.rdsDecoder.reset();
+    dspRef.current?.resetRds();
     if (usbDriverRef.current?.isOpen()) {
       void usbDriverRef.current.setCenterFreq(hz).then(() => {
         if (usbDriverRef.current?.isOpen()) {
@@ -990,7 +1114,7 @@ export default function App() {
         }
       });
     }
-  };
+  }, []);
 
   const handleChangeSampleRate = (hz: number) => {
     const label = `${(hz / 1e6).toFixed(
@@ -1032,7 +1156,7 @@ export default function App() {
           : n
       ),
     }));
-    dspRef.current?.rdsDecoder.reset();
+    dspRef.current?.resetRds();
   };
 
   const handleSelectPreset = (preset: PresetConfig) => {
@@ -1041,7 +1165,7 @@ export default function App() {
       templated.rfGainDb = graph.rfGainDb;
       setGraph(templated);
       setSelectedNodeId(null);
-      dspRef.current?.rdsDecoder.reset();
+      dspRef.current?.resetRds();
       dspRef.current?.resetTransientState();
       setTrackerState(IDLE_TRACKER);
       if (usbDriverRef.current?.isOpen()) {
@@ -1137,7 +1261,7 @@ export default function App() {
       };
     });
 
-    dspRef.current?.rdsDecoder.reset();
+    dspRef.current?.resetRds();
     dspRef.current?.resetTransientState();
     setTrackerState(IDLE_TRACKER);
     if (usbDriverRef.current?.isOpen()) {
@@ -1163,12 +1287,13 @@ export default function App() {
     if (
       patch.demodEnabled !== undefined ||
       patch.volume !== undefined ||
-      patch.audioGainDb !== undefined
+      patch.audioGainDb !== undefined ||
+      patch.wavRecordingEnabled !== undefined
     ) {
       void dspRef.current?.audioSink.ensureStarted();
     }
     if (patch.centerOffsetHz !== undefined) {
-      dspRef.current?.rdsDecoder.reset();
+      dspRef.current?.resetRds();
     }
     const bwLabel =
       patch.bandwidthHz !== undefined
@@ -1250,49 +1375,83 @@ export default function App() {
   const handlePairWebUsb = async () => {
     setPairingBusy(true);
     setIsPlaying(false);
+    setScannerActive(false);
     if (usbDriverRef.current?.isOpen()) {
       await usbDriverRef.current.close();
     }
     cu8BufferRef.current = null;
     dspRef.current?.clearTelemetry();
+    dspRef.current?.clearRecordedCu8();
+    dspRef.current?.clearRecordedWav();
+    setRecordedBytes(0);
+    setWavBytes(0);
+    setAptImageLines(0);
     setRdsState(IDLE_RDS);
     setTrackerState(IDLE_TRACKER);
+    setToneSnapshot(IDLE_TONE_SNAPSHOT);
     setHardwareDiagnostics((prev) => ({ ...prev, state: 'connecting', connected: false }));
 
-    const diag = await usbDriverRef.current!.pairAndOpen(
+    const usb = usbDriverRef.current!;
+    const diag = await usb.pairAndOpen(
       graph.centerFreqHz,
       graph.sampleRateHz,
       graph.rfGainDb
     );
-    setHardwareDiagnostics(diag);
-    if (diag.connected) {
+    if (diag.connected && usb.isOpen()) {
+      if (ppmCorrection !== 0) {
+        await usb.setFreqCorrectionPpm(ppmCorrection);
+      }
+      if (directSamplingMode !== 'off') {
+        await usb.setDirectSampling(directSamplingMode);
+      }
+      if (biasTeeEnabled) {
+        await usb.setBiasTee(true);
+      }
+      setHardwareDiagnostics(usb.getDiagnostics('connected'));
       dspRef.current?.resetTransientState();
       setIsPlaying(true);
       void dspRef.current?.audioSink.ensureStarted();
       setHardwareModalOpen(false);
+    } else {
+      setHardwareDiagnostics(diag);
     }
     setPairingBusy(false);
   };
 
   const handleDisconnect = async () => {
     setIsPlaying(false);
+    setScannerActive(false);
     await usbDriverRef.current!.close();
     cu8BufferRef.current = null;
     dspRef.current?.clearTelemetry();
+    dspRef.current?.clearRecordedCu8();
+    dspRef.current?.clearRecordedWav();
+    setRecordedBytes(0);
+    setWavBytes(0);
+    setAptImageLines(0);
     setRdsState(IDLE_RDS);
     setTrackerState(IDLE_TRACKER);
+    setToneSnapshot(IDLE_TONE_SNAPSHOT);
     setHardwareDiagnostics(usbDriverRef.current!.getDiagnostics('disconnected'));
     setOverviewRows(buildIdleOverview(graph));
   };
 
   const handleLoadCu8Capture = async (file: File) => {
     setIsPlaying(false);
+    setScannerActive(false);
     await usbDriverRef.current!.close();
     const buf = await file.arrayBuffer();
     const bytes = new Uint8Array(buf);
     if (bytes.length < 4096) return;
     dspRef.current?.clearTelemetry();
+    dspRef.current?.clearRecordedCu8();
+    dspRef.current?.clearRecordedWav();
+    setRecordedBytes(0);
+    setWavBytes(0);
+    setAptImageLines(0);
+    setRdsState(IDLE_RDS);
     setTrackerState(IDLE_TRACKER);
+    setToneSnapshot(IDLE_TONE_SNAPSHOT);
     cu8BufferRef.current = { bytes, offset: 0, name: file.name };
     setHardwareDiagnostics({
       supported: RtlSdrWebUsbDriver.isWebUsbSupported(),
@@ -1301,6 +1460,8 @@ export default function App() {
       deviceName: file.name,
       tunerChip: 'RTL2832U Unsigned 8-bit IQ (.cu8)',
       ppmCorrection,
+      directSamplingMode,
+      biasTeeEnabled,
       captureFileName: file.name,
     });
     setIsPlaying(true);
@@ -1313,6 +1474,60 @@ export default function App() {
     void usbDriverRef.current?.setFreqCorrectionPpm(ppm);
     setHardwareDiagnostics((prev) => ({ ...prev, ppmCorrection: ppm }));
   };
+
+  const handleChangeDirectSampling = useCallback((mode: RtlDirectSamplingMode) => {
+    setDirectSamplingMode(mode);
+    setGraph((prev) => {
+      const clampedFreq =
+        mode === 'off' && prev.centerFreqHz < 24_000_000 ? 24_000_000 : prev.centerFreqHz;
+      return {
+        ...prev,
+        centerFreqHz: clampedFreq,
+        nodes: prev.nodes.map((n) =>
+          n.kind === 'rtl_source'
+            ? {
+                ...n,
+                params: {
+                  ...n.params,
+                  centerFreqHz: clampedFreq,
+                  directSamplingMode: mode,
+                },
+              }
+            : n
+        ),
+      };
+    });
+    if (usbDriverRef.current?.isOpen()) {
+      void usbDriverRef.current.setDirectSampling(mode).then(() => {
+        if (usbDriverRef.current?.isOpen()) {
+          setHardwareDiagnostics(usbDriverRef.current.getDiagnostics('connected'));
+        }
+      });
+    } else {
+      setHardwareDiagnostics((prev) => ({ ...prev, directSamplingMode: mode }));
+    }
+  }, []);
+
+  const handleChangeBiasTee = useCallback((enabled: boolean) => {
+    setBiasTeeEnabled(enabled);
+    setGraph((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) =>
+        n.kind === 'rtl_source'
+          ? { ...n, params: { ...n.params, biasTeeEnabled: enabled } }
+          : n
+      ),
+    }));
+    if (usbDriverRef.current?.isOpen()) {
+      void usbDriverRef.current.setBiasTee(enabled).then(() => {
+        if (usbDriverRef.current?.isOpen()) {
+          setHardwareDiagnostics(usbDriverRef.current.getDiagnostics('connected'));
+        }
+      });
+    } else {
+      setHardwareDiagnostics((prev) => ({ ...prev, biasTeeEnabled: enabled }));
+    }
+  }, []);
 
   const playResyncLockRef = useRef(false);
 
@@ -1330,7 +1545,7 @@ export default function App() {
 
     // Unlock Web Audio synchronously inside user gesture before async USB control transfers
     void dspRef.current?.audioSink.ensureStarted();
-    dspRef.current?.rdsDecoder.reset();
+    dspRef.current?.resetRds();
     dspRef.current?.resetTransientState();
 
     if (hardwareDiagnostics.state === 'connected' && usbDriverRef.current?.isOpen()) {
@@ -1372,7 +1587,7 @@ export default function App() {
       setHardwareModalOpen(true);
       return;
     }
-    dspRef.current?.rdsDecoder.reset();
+    dspRef.current?.resetRds();
     dspRef.current?.resetTransientState();
     setIsPlaying(true);
     void dspRef.current?.audioSink.ensureStarted();
@@ -1387,8 +1602,8 @@ export default function App() {
     }
   };
 
-  const handleDownloadCu8 = useCallback(() => {
-    const blob = dspRef.current?.buildRecordedCu8Blob();
+  const handleDownloadCu8 = useCallback(async () => {
+    const blob = await dspRef.current?.exportCu8Blob();
     if (!blob) return;
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1405,6 +1620,268 @@ export default function App() {
     setRecordedBytes(0);
   }, []);
 
+  const handleDownloadWav = useCallback(async () => {
+    const blob = await dspRef.current?.exportWavBlob();
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `spectranode-audio-${(graph.centerFreqHz / 1e6).toFixed(3)}MHz.wav`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [graph.centerFreqHz]);
+
+  const handleClearWav = useCallback(() => {
+    dspRef.current?.clearRecordedWav();
+    setWavBytes(0);
+  }, []);
+
+  const handleDownloadAptPng = useCallback(async () => {
+    const blob = await dspRef.current?.exportAptPngBlob();
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `noaa-apt-${(graph.centerFreqHz / 1e6).toFixed(3)}MHz-${Date.now()}.png`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [graph.centerFreqHz]);
+
+  const handleSelectPfbChannel = useCallback(
+    (nodeId: string, chIndex: number, offsetHz: number) => {
+      dspRef.current?.resetRds();
+      setGraph((prev) => ({
+        ...prev,
+        centerOffsetHz: offsetHz,
+        nodes: prev.nodes.map((n) => {
+          if (n.id === nodeId) {
+            return { ...n, params: { ...n.params, pfbSelectedChannel: chIndex } };
+          }
+          if (n.kind === 'freq_xlating_fir') {
+            return { ...n, params: { ...n.params, centerOffsetHz: offsetHz } };
+          }
+          return n;
+        }),
+      }));
+    },
+    []
+  );
+
+  // Project Frequency Bookmarks Handlers
+  const handleAddBookmark = useCallback(
+    (label: string, notes?: string) => {
+      const modeMap: Record<DspRunParams['demodMode'], FrequencyBookmark['modulation']> = {
+        wbfm: 'WBFM',
+        nfm: 'NFM',
+        am: 'AM',
+        sam: 'SAM',
+        ssb: 'SSB',
+        none: 'WBFM',
+      };
+      const bm: FrequencyBookmark = {
+        id: `bm-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        label: label.trim().slice(0, 48) || `${(graph.centerFreqHz / 1e6).toFixed(3)} MHz`,
+        freqHz: graph.centerFreqHz,
+        modulation: modeMap[latestParamsRef.current.demodMode],
+        bandwidthHz: graph.bandwidthHz,
+        notes,
+      };
+      setBookmarks((prev) => [bm, ...prev]);
+    },
+    [graph.centerFreqHz, graph.bandwidthHz]
+  );
+
+  const handleSelectBookmark = useCallback(
+    (bm: FrequencyBookmark) => {
+      if (bm.freqHz < 24_000_000 && directSamplingMode === 'off') {
+        handleChangeDirectSampling('q_branch');
+      }
+      const targetKind: DspNode['kind'] =
+        bm.modulation === 'NFM'
+          ? 'nfm_demod'
+          : bm.modulation === 'AM'
+          ? 'am_demod'
+          : bm.modulation === 'SAM'
+          ? 'sam_demod'
+          : bm.modulation === 'SSB'
+          ? 'ssb_weaver_demod'
+          : 'wbfm_demod';
+      const targetTitle =
+        bm.modulation === 'NFM'
+          ? 'NFM Demodulator'
+          : bm.modulation === 'AM'
+          ? 'AM Demodulator'
+          : bm.modulation === 'SAM'
+          ? 'Synchronous AM'
+          : bm.modulation === 'SSB'
+          ? 'SSB Weaver Demodulator'
+          : 'WBFM Demodulator';
+
+      setGraph((prev) => ({
+        ...prev,
+        centerFreqHz: bm.freqHz,
+        bandwidthHz: bm.bandwidthHz,
+        centerOffsetHz: 0,
+        nodes: prev.nodes.map((n) => {
+          if (n.kind === 'rtl_source') {
+            return { ...n, params: { ...n.params, centerFreqHz: bm.freqHz } };
+          }
+          if (n.kind === 'freq_xlating_fir') {
+            return {
+              ...n,
+              params: { ...n.params, bandwidthHz: bm.bandwidthHz, centerOffsetHz: 0 },
+            };
+          }
+          if (
+            n.kind === 'wbfm_demod' ||
+            n.kind === 'nfm_demod' ||
+            n.kind === 'am_demod' ||
+            n.kind === 'sam_demod' ||
+            n.kind === 'ssb_weaver_demod'
+          ) {
+            return {
+              ...n,
+              kind: targetKind,
+              title: targetTitle,
+            };
+          }
+          return n;
+        }),
+      }));
+      dspRef.current?.resetRds();
+      if (usbDriverRef.current?.isOpen()) {
+        void usbDriverRef.current.setCenterFreq(bm.freqHz).then(() => {
+          if (usbDriverRef.current?.isOpen()) {
+            setHardwareDiagnostics(usbDriverRef.current.getDiagnostics('connected'));
+          }
+        });
+      }
+    },
+    [directSamplingMode, handleChangeDirectSampling]
+  );
+
+  const handleDeleteBookmark = useCallback((bookmarkId: string) => {
+    setBookmarks((prev) => prev.filter((b) => b.id !== bookmarkId));
+  }, []);
+
+  // Auto RF Frequency Scanner Control & Dwell Sweep Effect
+  const handleUpdateScannerConfig = useCallback(
+    (patch: {
+      startMhz?: number;
+      stopMhz?: number;
+      stepKhz?: number;
+      squelchDbm?: number;
+    }) => {
+      if (patch.startMhz !== undefined) setScannerStartMhz(patch.startMhz);
+      if (patch.stopMhz !== undefined) setScannerStopMhz(patch.stopMhz);
+      if (patch.stepKhz !== undefined) setScannerStepKhz(patch.stepKhz);
+      if (patch.squelchDbm !== undefined) setScannerSquelchDbm(patch.squelchDbm);
+    },
+    []
+  );
+
+  const handleStartScanner = useCallback(() => {
+    if (!hardwareDiagnostics.connected) {
+      setHardwareModalOpen(true);
+      return;
+    }
+    const startHz = Math.round(
+      Math.max(directSamplingMode !== 'off' ? 500_000 : 24_000_000, scannerStartMhz * 1e6)
+    );
+    setScannerHits([]);
+    setScannerProgressPct(0);
+    setScannerCurrentHz(startHz);
+    if (!isPlayingRef.current) {
+      void handlePlay();
+    }
+    setScannerActive(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hardwareDiagnostics.connected, directSamplingMode, scannerStartMhz]);
+
+  const handleStopScanner = useCallback(() => {
+    setScannerActive(false);
+  }, []);
+
+  useEffect(() => {
+    if (!scannerActive || !hardwareDiagnostics.connected) {
+      if (scannerActive && !hardwareDiagnostics.connected) {
+        setScannerActive(false);
+      }
+      return undefined;
+    }
+
+    const minLimitHz = directSamplingMode !== 'off' ? 500_000 : 24_000_000;
+    const rawStartHz = Math.round(scannerStartMhz * 1e6);
+    const rawStopHz = Math.round(scannerStopMhz * 1e6);
+    const startHz = Math.max(minLimitHz, Math.min(1_766_000_000, Math.min(rawStartHz, rawStopHz)));
+    const stopHz = Math.max(startHz + 10_000, Math.min(1_766_000_000, Math.max(rawStartHz, rawStopHz)));
+    const stepHz = Math.max(5_000, Math.round(scannerStepKhz * 1000));
+    const totalSpan = Math.max(1, stopHz - startHz);
+
+    let cancelled = false;
+    let curHz = startHz;
+    let dwellTimer: number | null = null;
+
+    const stepNext = () => {
+      if (cancelled) return;
+      if (curHz > stopHz) {
+        setScannerProgressPct(100);
+        setScannerActive(false);
+        return;
+      }
+
+      const tunedHz = curHz;
+      setScannerCurrentHz(tunedHz);
+      setScannerProgressPct(Math.round(((tunedHz - startHz) / totalSpan) * 100));
+      handleChangeFreqHz(tunedHz);
+
+      dwellTimer = window.setTimeout(() => {
+        if (cancelled) return;
+        const peakDbm = lastPeakDbmRef.current;
+        const snrDb = lastSnrRef.current;
+        if (peakDbm >= scannerSquelchDbm) {
+          setScannerHits((prev) => {
+            const nearbyIdx = prev.findIndex((h) => Math.abs(h.freqHz - tunedHz) < stepHz * 0.6);
+            if (nearbyIdx >= 0) {
+              if (peakDbm <= prev[nearbyIdx].peakDbm) return prev;
+              const copy = [...prev];
+              copy[nearbyIdx] = {
+                freqHz: tunedHz,
+                peakDbm,
+                snrDb,
+                timestamp: Date.now(),
+              };
+              return copy;
+            }
+            return [
+              ...prev,
+              { freqHz: tunedHz, peakDbm, snrDb, timestamp: Date.now() },
+            ].slice(-60);
+          });
+        }
+        curHz += stepHz;
+        stepNext();
+      }, 210);
+    };
+
+    stepNext();
+    return () => {
+      cancelled = true;
+      if (dwellTimer !== null) {
+        window.clearTimeout(dwellTimer);
+      }
+    };
+  }, [
+    scannerActive,
+    hardwareDiagnostics.connected,
+    directSamplingMode,
+    scannerStartMhz,
+    scannerStopMhz,
+    scannerStepKhz,
+    scannerSquelchDbm,
+    handleChangeFreqHz,
+  ]);
+
   const selectedNode = graph.nodes.find((n) => n.id === selectedNodeId) || null;
 
   return (
@@ -1420,7 +1897,10 @@ export default function App() {
         onChangeSampleRate={handleChangeSampleRate}
         onChangeGain={handleChangeGain}
         onPlay={() => void handlePlay()}
-        onPause={() => setIsPlaying(false)}
+        onPause={() => {
+          setScannerActive(false);
+          setIsPlaying(false);
+        }}
         onSearchChange={setSearchQuery}
         onOpenHardwareModal={() => setHardwareModalOpen(true)}
         onSaveGraph={handleSaveGraph}
@@ -1429,9 +1909,12 @@ export default function App() {
 
       <FrequencyRuler
         centerFreqHz={graph.centerFreqHz}
+        minFreqHz={directSamplingMode !== 'off' ? 500_000 : 24_000_000}
         centerOffsetHz={graph.centerOffsetHz}
         bandwidthHz={graph.bandwidthHz}
+        bookmarks={bookmarks}
         onChangeFreqHz={handleChangeFreqHz}
+        onSelectBookmark={handleSelectBookmark}
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -1441,6 +1924,17 @@ export default function App() {
           projects={projectsList}
           activeProjectId={activeProjectId}
           projectSyncState={projectSyncState}
+          centerFreqHz={graph.centerFreqHz}
+          bandwidthHz={graph.bandwidthHz}
+          bookmarks={bookmarks}
+          scannerActive={scannerActive}
+          scannerProgressPct={scannerProgressPct}
+          scannerCurrentHz={scannerCurrentHz}
+          scannerStartMhz={scannerStartMhz}
+          scannerStopMhz={scannerStopMhz}
+          scannerStepKhz={scannerStepKhz}
+          scannerSquelchDbm={scannerSquelchDbm}
+          scannerHits={scannerHits}
           onToggleTab={setActiveRailTab}
           onSpawnNode={handleSpawnNode}
           onOpenHardwareModal={() => setHardwareModalOpen(true)}
@@ -1455,6 +1949,13 @@ export default function App() {
           onDuplicateProject={handleDuplicateProject}
           onDeleteProject={handleDeleteProject}
           onSelectPreset={handleSelectPreset}
+          onAddBookmark={handleAddBookmark}
+          onSelectBookmark={handleSelectBookmark}
+          onDeleteBookmark={handleDeleteBookmark}
+          onUpdateScannerConfig={handleUpdateScannerConfig}
+          onStartScanner={handleStartScanner}
+          onStopScanner={handleStopScanner}
+          onTuneFreqHz={handleChangeFreqHz}
         />
 
         <NodeGraphCanvas
@@ -1474,11 +1975,17 @@ export default function App() {
           hardwareDiagnostics={hardwareDiagnostics}
           dagAnalysis={dagAnalysis}
           recordedBytes={recordedBytes}
-          onDownloadCu8={handleDownloadCu8}
+          wavBytes={wavBytes}
+          aptImageLines={aptImageLines}
+          onDownloadCu8={() => void handleDownloadCu8()}
           onClearCu8={handleClearCu8}
+          onDownloadWav={() => void handleDownloadWav()}
+          onClearWav={handleClearWav}
+          onDownloadAptPng={() => void handleDownloadAptPng()}
           telemetryRef={telemetryRef}
           rdsState={rdsState}
           trackerState={trackerState}
+          toneSnapshot={toneSnapshot}
           onSelectNode={setSelectedNodeId}
           onMoveNode={handleMoveNode}
           onUpdateNodeParams={handleUpdateNodeParams}
@@ -1498,13 +2005,18 @@ export default function App() {
           sampleRateHz={graph.sampleRateHz}
           rfGainDb={graph.rfGainDb}
           ppmCorrection={ppmCorrection}
+          directSamplingMode={directSamplingMode}
+          biasTeeEnabled={biasTeeEnabled}
           bandwidthHz={graph.bandwidthHz}
           centerOffsetHz={graph.centerOffsetHz}
           hardwareDiagnostics={hardwareDiagnostics}
           rdsState={rdsState}
           trackerState={trackerState}
+          toneSnapshot={toneSnapshot}
           lastSnrDb={lastSnrRef.current}
           recordedBytes={recordedBytes}
+          wavBytes={wavBytes}
+          aptImageLines={aptImageLines}
           onClose={() => setSelectedNodeId(null)}
           onSelectNode={setSelectedNodeId}
           onDeleteNode={handleDeleteNode}
@@ -1513,6 +2025,12 @@ export default function App() {
           onChangeSampleRate={handleChangeSampleRate}
           onChangeGain={handleChangeGain}
           onChangePpm={handleChangePpm}
+          onChangeDirectSampling={handleChangeDirectSampling}
+          onChangeBiasTee={handleChangeBiasTee}
+          onDownloadWav={() => void handleDownloadWav()}
+          onClearWav={handleClearWav}
+          onDownloadAptPng={() => void handleDownloadAptPng()}
+          onSelectPfbChannel={handleSelectPfbChannel}
           onOpenHardwareModal={() => setHardwareModalOpen(true)}
         />
       </div>
@@ -1549,11 +2067,15 @@ export default function App() {
         diagnostics={hardwareDiagnostics}
         pairingBusy={pairingBusy}
         ppmCorrection={ppmCorrection}
+        directSamplingMode={directSamplingMode}
+        biasTeeEnabled={biasTeeEnabled}
         onClose={() => setHardwareModalOpen(false)}
         onPairWebUsb={handlePairWebUsb}
         onDisconnect={handleDisconnect}
         onReSync={handleReSyncHardware}
         onChangePpm={handleChangePpm}
+        onChangeDirectSampling={handleChangeDirectSampling}
+        onChangeBiasTee={handleChangeBiasTee}
         onLoadCu8Capture={handleLoadCu8Capture}
       />
     </div>

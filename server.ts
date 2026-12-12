@@ -9,7 +9,12 @@ import { db, ensureDatabaseSchema, sqlite } from './src/db/index.ts';
 import { projects } from './src/db/schema.ts';
 import type { ProjectRow } from './src/db/schema.ts';
 import { createProjectTemplateGraph, DEFAULT_GRAPH_CONFIG } from './src/data/defaultGraph.ts';
-import type { DspGraphConfig, DspProject, ProjectTemplateId } from './src/types/dsp.ts';
+import type {
+  DspGraphConfig,
+  DspProject,
+  FrequencyBookmark,
+  ProjectTemplateId,
+} from './src/types/dsp.ts';
 
 const PROJECT_ID_RE = /^[a-zA-Z0-9_-]{3,64}$/;
 const VALID_TEMPLATES = new Set<ProjectTemplateId>([
@@ -22,6 +27,31 @@ const VALID_TEMPLATES = new Set<ProjectTemplateId>([
   'adsb_map',
 ]);
 
+function sanitizeBookmarks(input: unknown): FrequencyBookmark[] {
+  if (!Array.isArray(input)) return [];
+  const validMods = new Set(['WBFM', 'NFM', 'AM', 'SAM', 'SSB']);
+  const out: FrequencyBookmark[] = [];
+  for (const item of input.slice(0, 128)) {
+    if (!item || typeof item !== 'object') continue;
+    const b = item as Record<string, unknown>;
+    if (typeof b.freqHz !== 'number' || !Number.isFinite(b.freqHz)) continue;
+    out.push({
+      id: typeof b.id === 'string' && b.id.trim() ? b.id.slice(0, 48) : `bm_${crypto.randomBytes(4).toString('hex')}`,
+      label: typeof b.label === 'string' && b.label.trim() ? b.label.trim().slice(0, 60) : `${(b.freqHz / 1e6).toFixed(3)} MHz`,
+      freqHz: Math.max(100000, Math.min(1766000000, Math.round(b.freqHz))),
+      modulation: typeof b.modulation === 'string' && validMods.has(b.modulation)
+        ? (b.modulation as FrequencyBookmark['modulation'])
+        : 'WBFM',
+      bandwidthHz:
+        typeof b.bandwidthHz === 'number' && Number.isFinite(b.bandwidthHz)
+          ? Math.max(2400, Math.min(300000, Math.round(b.bandwidthHz)))
+          : 150000,
+      notes: typeof b.notes === 'string' ? b.notes.trim().slice(0, 120) : undefined,
+    });
+  }
+  return out;
+}
+
 function serializeProject(row: ProjectRow): DspProject {
   let graph: DspGraphConfig;
   try {
@@ -29,11 +59,18 @@ function serializeProject(row: ProjectRow): DspProject {
   } catch {
     graph = JSON.parse(JSON.stringify(DEFAULT_GRAPH_CONFIG)) as DspGraphConfig;
   }
+  let bookmarks: FrequencyBookmark[] = [];
+  try {
+    bookmarks = sanitizeBookmarks(JSON.parse(row.bookmarksJson || '[]'));
+  } catch {
+    bookmarks = [];
+  }
   return {
     id: row.id,
     name: row.name,
     description: row.description,
     graph,
+    bookmarks,
     zoom: row.zoom,
     panX: row.panX,
     panY: row.panY,
@@ -111,6 +148,7 @@ async function startServer() {
           name,
           description,
           graphJson: JSON.stringify(graph),
+          bookmarksJson: JSON.stringify(sanitizeBookmarks(body.bookmarks)),
           zoom: clampFinite(body.zoom, 0.45, 1.6, 1),
           panX: clampFinite(body.panX, -5000, 5000, 0),
           panY: clampFinite(body.panY, -5000, 5000, 0),
@@ -169,6 +207,9 @@ async function startServer() {
         return;
       }
       updates.graphJson = JSON.stringify(body.graph);
+    }
+    if (body.bookmarks !== undefined) {
+      updates.bookmarksJson = JSON.stringify(sanitizeBookmarks(body.bookmarks));
     }
     if (body.zoom !== undefined) {
       updates.zoom = clampFinite(body.zoom, 0.45, 1.6, existing.zoom);
@@ -249,6 +290,7 @@ async function startServer() {
           name: copyName,
           description: source.description,
           graphJson: source.graphJson,
+          bookmarksJson: source.bookmarksJson ?? '[]',
           zoom: source.zoom,
           panX: source.panX,
           panY: source.panY,

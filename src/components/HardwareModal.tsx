@@ -3,23 +3,29 @@ import {
   AlertTriangle,
   CheckCircle2,
   FileAudio,
+  Radio,
   RotateCcw,
   Terminal,
   Usb,
   X,
+  Zap,
 } from 'lucide-react';
-import { HardwareDiagnostics } from '../types/dsp';
+import { HardwareDiagnostics, RtlDirectSamplingMode } from '../types/dsp';
 
 interface HardwareModalProps {
   open: boolean;
   diagnostics: HardwareDiagnostics;
   pairingBusy: boolean;
   ppmCorrection: number;
+  directSamplingMode: RtlDirectSamplingMode;
+  biasTeeEnabled: boolean;
   onClose: () => void;
   onPairWebUsb: () => void;
   onDisconnect: () => void;
   onReSync: () => void;
   onChangePpm: (ppm: number) => void;
+  onChangeDirectSampling: (mode: RtlDirectSamplingMode) => void;
+  onChangeBiasTee: (enabled: boolean) => void;
   onLoadCu8Capture: (file: File) => void;
 }
 
@@ -28,11 +34,15 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
   diagnostics,
   pairingBusy,
   ppmCorrection,
+  directSamplingMode,
+  biasTeeEnabled,
   onClose,
   onPairWebUsb,
   onDisconnect,
   onReSync,
   onChangePpm,
+  onChangeDirectSampling,
+  onChangeBiasTee,
   onLoadCu8Capture,
 }) => {
   const cu8InputRef = useRef<HTMLInputElement | null>(null);
@@ -144,6 +154,65 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
                 />
                 <span className="text-[11px] text-slate-500 font-mono-tabular">ppm</span>
               </div>
+            </div>
+
+            {/* RTL-SDR Blog V3 Direct Sampling (HF < 24 MHz) */}
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-200/70">
+              <div className="flex items-center gap-1.5">
+                <Radio size={13.5} className="text-indigo-600 shrink-0" />
+                <div>
+                  <div className="text-slate-700 font-medium">Direct Sampling (HF 0.5–28 MHz)</div>
+                  <div className="text-[10.5px] text-slate-500">
+                    Use Q-Branch for RTL-SDR Blog V3 HF reception below 24 MHz
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1 p-0.5 rounded-[8px] bg-slate-200/70 shrink-0">
+                {(
+                  [
+                    { id: 'off', label: 'Disabled' },
+                    { id: 'q_branch', label: 'Q-Branch (V3)' },
+                    { id: 'i_branch', label: 'I-Branch' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onChangeDirectSampling(opt.id)}
+                    className={`px-2 py-1 rounded-[6px] text-[11px] font-medium transition-colors cursor-pointer ${
+                      directSamplingMode === opt.id
+                        ? 'bg-white text-indigo-700 font-semibold shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* RTL-SDR Blog V3 4.5V Bias-T GPIO 0 */}
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-200/70">
+              <div className="flex items-center gap-1.5">
+                <Zap size={13.5} className={biasTeeEnabled ? 'text-amber-500 shrink-0' : 'text-slate-400 shrink-0'} />
+                <div>
+                  <div className="text-slate-700 font-medium">4.5V Bias-T Power (GPIO 0)</div>
+                  <div className="text-[10.5px] text-slate-500">
+                    Powers active LNAs / ADS-B / NOAA antennas over coax (enable only for active antennas)
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onChangeBiasTee(!biasTeeEnabled)}
+                className={`px-3 py-1 rounded-[8px] border text-[11.5px] font-semibold transition-colors cursor-pointer shrink-0 ${
+                  biasTeeEnabled
+                    ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
+                    : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {biasTeeEnabled ? 'Bias-T ON (4.5V)' : 'Bias-T OFF'}
+              </button>
             </div>
           </div>
 

@@ -4,10 +4,11 @@ import { getBandLabel } from '../data/defaultGraph';
 
 interface SdrSharpVfoProps {
   centerFreqHz: number;
+  minFreqHz?: number;
   onChangeFreqHz: (hz: number) => void;
 }
 
-const MIN_RTL_FREQ_HZ = 24_000_000;
+const DEFAULT_MIN_RTL_FREQ_HZ = 24_000_000;
 const MAX_RTL_FREQ_HZ = 1_766_000_000;
 
 // 7-segment bitmask: [a, b, c, d, e, f, g]
@@ -104,7 +105,11 @@ function SevenSegDigit({
   );
 }
 
-export const SdrSharpVfo: React.FC<SdrSharpVfoProps> = ({ centerFreqHz, onChangeFreqHz }) => {
+export const SdrSharpVfo: React.FC<SdrSharpVfoProps> = ({
+  centerFreqHz,
+  minFreqHz = DEFAULT_MIN_RTL_FREQ_HZ,
+  onChangeFreqHz,
+}) => {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [editing, setEditing] = useState(false);
   const [freqInput, setFreqInput] = useState((centerFreqHz / 1e6).toFixed(3));
@@ -113,13 +118,13 @@ export const SdrSharpVfo: React.FC<SdrSharpVfoProps> = ({ centerFreqHz, onChange
     setFreqInput((centerFreqHz / 1e6).toFixed(3));
   }, [centerFreqHz]);
 
-  const clampedHz = Math.max(MIN_RTL_FREQ_HZ, Math.min(MAX_RTL_FREQ_HZ, Math.round(centerFreqHz)));
+  const clampedHz = Math.max(minFreqHz, Math.min(MAX_RTL_FREQ_HZ, Math.round(centerFreqHz)));
   const padded = String(clampedHz).padStart(10, '0');
   const firstNonZeroIdx = Math.max(0, padded.search(/[1-9]/));
   const bandLabel = getBandLabel(clampedHz);
 
   const stepFreq = (deltaHz: number) => {
-    const next = Math.max(MIN_RTL_FREQ_HZ, Math.min(MAX_RTL_FREQ_HZ, clampedHz + deltaHz));
+    const next = Math.max(minFreqHz, Math.min(MAX_RTL_FREQ_HZ, clampedHz + deltaHz));
     if (next !== clampedHz) {
       onChangeFreqHz(next);
     }
@@ -128,7 +133,8 @@ export const SdrSharpVfo: React.FC<SdrSharpVfoProps> = ({ centerFreqHz, onChange
   const commitDirectInput = () => {
     const cleaned = freqInput.replace(/[^0-9.]/g, '');
     const mhz = parseFloat(cleaned);
-    if (!Number.isNaN(mhz) && mhz >= 24 && mhz <= 1766) {
+    const minMhz = minFreqHz / 1e6;
+    if (!Number.isNaN(mhz) && mhz >= minMhz && mhz <= 1766) {
       onChangeFreqHz(Math.round(mhz * 1e6));
     } else {
       setFreqInput((clampedHz / 1e6).toFixed(3));

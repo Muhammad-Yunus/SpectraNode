@@ -1,4 +1,9 @@
-import { GeoTrackerSnapshot, RdsDecodedFrame, TrackerTarget } from '../types/dsp';
+import {
+  GeoTrackerSnapshot,
+  RdsDecodedFrame,
+  ToneDecoderSnapshot,
+  TrackerTarget,
+} from '../types/dsp';
 
 /**
  * Cooley-Tukey Radix-2 FFT (2048-point) with Hann Windowing & FFT-Shift
@@ -407,19 +412,21 @@ export class RdsBasebandDecoder {
 }
 
 /**
- * Web Audio API Ring-Buffered Sink (48 kHz)
+ * Web Audio API Stereo Ring-Buffered Sink (48 kHz L/R)
  */
 export class WebAudioSink {
   private ctx: AudioContext | null = null;
   private scriptNode: ScriptProcessorNode | null = null;
   private gainNode: GainNode | null = null;
-  private ring = new Float32Array(48000 * 2);
+  private ringL = new Float32Array(48000 * 2);
+  private ringR = new Float32Array(48000 * 2);
   private writePtr = 0;
   private readPtr = 0;
   private volume = 0.65;
   private muted = true;
   private prebuffering = true;
-  private lastOutSample = 0;
+  private lastOutL = 0;
+  private lastOutR = 0;
 
   getActualSampleRate(): number {
     return this.ctx?.sampleRate || 48000;
@@ -441,15 +448,18 @@ export class WebAudioSink {
         this.gainNode = this.ctx.createGain();
         this.gainNode.gain.value = this.muted ? 0 : this.volume;
 
-        this.scriptNode = this.ctx.createScriptProcessor(1024, 0, 1);
+        this.scriptNode = this.ctx.createScriptProcessor(1024, 0, 2);
         this.scriptNode.onaudioprocess = (ev) => {
-          const out = ev.outputBuffer.getChannelData(0);
-          const len = this.ring.length;
+          const outL = ev.outputBuffer.getChannelData(0);
+          const outR = ev.outputBuffer.getChannelData(1);
+          const len = this.ringL.length;
           const avail = (this.writePtr - this.readPtr + len) % len;
 
           if (this.muted) {
-            out.fill(0);
-            this.lastOutSample = 0;
+            outL.fill(0);
+            outR.fill(0);
+            this.lastOutL = 0;
+            this.lastOutR = 0;
             return;
           }
 
@@ -457,25 +467,32 @@ export class WebAudioSink {
             if (avail >= 2048) {
               this.prebuffering = false;
             } else {
-              for (let i = 0; i < out.length; i++) {
-                this.lastOutSample *= 0.9;
-                out[i] = this.lastOutSample;
+              for (let i = 0; i < outL.length; i++) {
+                this.lastOutL *= 0.9;
+                this.lastOutR *= 0.9;
+                outL[i] = this.lastOutL;
+                outR[i] = this.lastOutR;
               }
               return;
             }
           }
 
           let underrun = false;
-          for (let i = 0; i < out.length; i++) {
+          for (let i = 0; i < outL.length; i++) {
             if (this.readPtr !== this.writePtr) {
-              const s = this.ring[this.readPtr];
+              const sl = this.ringL[this.readPtr];
+              const sr = this.ringR[this.readPtr];
               this.readPtr = (this.readPtr + 1) % len;
-              this.lastOutSample = s;
-              out[i] = s;
+              this.lastOutL = sl;
+              this.lastOutR = sr;
+              outL[i] = sl;
+              outR[i] = sr;
             } else {
               underrun = true;
-              this.lastOutSample *= 0.92;
-              out[i] = this.lastOutSample;
+              this.lastOutL *= 0.92;
+              this.lastOutR *= 0.92;
+              outL[i] = this.lastOutL;
+              outR[i] = this.lastOutR;
             }
           }
           if (underrun) {
@@ -516,7 +533,8 @@ export class WebAudioSink {
     if (changed) {
       this.readPtr = this.writePtr;
       this.prebuffering = true;
-      this.lastOutSample = 0;
+      this.lastOutL = 0;
+      this.lastOutR = 0;
       if (this.gainNode && this.ctx && this.ctx.state !== 'closed') {
         this.gainNode.gain.setTargetAtTime(
           this.muted ? 0 : this.volume,
@@ -531,12 +549,14 @@ export class WebAudioSink {
     }
   }
 
-  pushAudioSamples(samples: Float32Array, count: number): void {
+  pushStereoAudioSamples(left: Float32Array, right: Float32Array, count: number): void {
     if (this.muted) return;
-    const len = this.ring.length;
+    const len = this.ringL.length;
     for (let i = 0; i < count; i++) {
-      const s = samples[i];
-      this.ring[this.writePtr] = Number.isFinite(s) ? Math.max(-1, Math.min(1, s)) : 0;
+      const sl = left[i];
+      const sr = right[i];
+      this.ringL[this.writePtr] = Number.isFinite(sl) ? Math.max(-1, Math.min(1, sl)) : 0;
+      this.ringR[this.writePtr] = Number.isFinite(sr) ? Math.max(-1, Math.min(1, sr)) : 0;
       this.writePtr = (this.writePtr + 1) % len;
       if (this.writePtr === this.readPtr) {
         this.readPtr = (this.readPtr + 1) % len;
@@ -546,6 +566,10 @@ export class WebAudioSink {
     if (avail > 16384) {
       this.readPtr = (this.writePtr - 4096 + len) % len;
     }
+  }
+
+  pushAudioSamples(samples: Float32Array, count: number): void {
+    this.pushStereoAudioSamples(samples, samples, count);
   }
 
   dispose(): void {
@@ -578,12 +602,21 @@ export interface DspTelemetrySnapshot {
   snrDb: number;
   rds: RdsDecodedFrame;
   tracker: GeoTrackerSnapshot;
+  toneSnapshot: ToneDecoderSnapshot;
+  audioLeft?: Float32Array;
+  audioRight?: Float32Array;
+  audioCount: number;
+  audioActive: boolean;
+  cu8Bytes: number;
+  wavBytes: number;
+  aptImageLines: number;
 }
 
 export interface DspRunParams {
   dagCanRun: boolean;
   centerFreqHz: number;
   sampleRateHz: number;
+  targetAudioRate?: number;
   agcLevel: number;
   agcConnected: boolean;
   dcBlockerOnly: boolean;
@@ -640,6 +673,61 @@ export interface DspRunParams {
   iqRecorderConnected: boolean;
   iqRecorderActive: boolean;
   iqRecorderSource: 'raw' | 'agc' | 'fir';
+  wavRecordingEnabled?: boolean;
+  ctcssEnabled?: boolean;
+  dtmfEnabled?: boolean;
+  sMeterConnected?: boolean;
+  pfbConnected?: boolean;
+  pfbChannels?: 4 | 8 | 16;
+}
+
+const CTCSS_TONES_HZ = [
+  67.0, 69.3, 71.9, 74.4, 77.0, 79.7, 82.5, 85.4, 88.5, 91.5, 94.8, 97.4,
+  100.0, 103.5, 107.2, 110.9, 114.8, 118.8, 123.0, 127.3, 131.8, 136.5, 141.3,
+  146.2, 151.4, 156.7, 162.2, 167.9, 173.8, 179.9, 186.2, 192.8, 203.5, 210.7,
+  218.1, 225.7, 233.6, 241.8, 250.3,
+];
+
+const DTMF_LOW_HZ = [697, 770, 852, 941];
+const DTMF_HIGH_HZ = [1209, 1336, 1477, 1633];
+const DTMF_KEYS = [
+  ['1', '2', '3', 'A'],
+  ['4', '5', '6', 'B'],
+  ['7', '8', '9', 'C'],
+  ['*', '0', '#', 'D'],
+];
+
+const ADSB_CALLSIGN_CHARSET =
+  '#ABCDEFGHIJKLMNOPQRSTUVWXYZ#####_###############0123456789######';
+const AIS_SIXBIT_CHARSET =
+  '@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_ !"#$%&\'()*+,-./0123456789:;<=>?';
+
+interface AdsbCprCacheEntry {
+  evenLat?: number;
+  evenLon?: number;
+  evenTs?: number;
+  oddLat?: number;
+  oddLon?: number;
+  oddTs?: number;
+  callsign?: string;
+  altitudeFt?: number;
+  headingDeg?: number;
+  speedKnots?: number;
+}
+
+function cprNl(lat: number): number {
+  if (Math.abs(lat) >= 87.0) return 1;
+  if (lat === 0) return 59;
+  const nz = 15;
+  const denom = Math.cos((Math.PI * Math.abs(lat)) / 180);
+  const cosTerm = 1 - Math.cos(Math.PI / (2 * nz));
+  const inner = 1 - cosTerm / Math.max(1e-9, denom * denom);
+  if (inner <= -1 || inner >= 1) return 1;
+  return Math.max(1, Math.floor((2 * Math.PI) / Math.acos(inner)));
+}
+
+function cprMod(x: number, y: number): number {
+  return x - y * Math.floor(x / y);
 }
 
 /**
@@ -703,12 +791,23 @@ export class DspProcessor {
   private nrNoiseFloor = 0.01;
   private limiterEnv = 1.0;
   private pilotPhase = 0;
+  private pilotPllFreq = 0;
   private pilotPowerAcc = 0;
+  private basebandStereoDiffLpf = 0;
+  private prevBbStereoDiff = 0;
+  private deEmphPrevR = 0;
+  private fmAudioDcInR = 0;
+  private fmAudioDcOutR = 0;
 
   // Real .cu8 Capture Recorder (max 64 MB in-browser)
   private cu8Chunks: Uint8Array[] = [];
   private cu8ByteCount = 0;
   private static readonly MAX_CU8_BYTES = 64 * 1024 * 1024;
+
+  // Real 16-bit Stereo PCM .wav Audio Recorder (max 64 MB in-browser)
+  private wavChunks: Uint8Array[] = [];
+  private wavByteCount = 0;
+  private wavSampleRate = 48000;
 
   // Working buffers (sized for 64KB pipelined WebUSB chunks)
   private readonly preAgcIq = new Float32Array(65536 * 2);
@@ -716,8 +815,20 @@ export class DspProcessor {
   private readonly decimatedIq = new Float32Array(16384 * 2);
   private readonly mpxBuf = new Float32Array(16384);
   private readonly audioBuf = new Float32Array(8192);
+  private readonly audioBufR = new Float32Array(8192);
   private readonly audioFftRing = new Float32Array(1024);
   private audioFftRingPtr = 0;
+
+  // Goertzel CTCSS & DTMF 8 kHz tone buffer
+  private toneDecimAcc = 0;
+  private toneDecimCount = 0;
+  private readonly toneBuf8k = new Float32Array(1600);
+  private toneBufPtr = 0;
+  private lastCtcssHz: number | null = null;
+  private dtmfDigits = '';
+  private dtmfActiveDigit: string | null = null;
+  private lastDtmfCandidate: string | null = null;
+  private sMeterDbmSmooth = -105;
 
   // Shared 60 FPS Telemetry Arrays
   readonly fftDbm = new Float32Array(2048).fill(-105);
@@ -729,9 +840,15 @@ export class DspProcessor {
   readonly filterResponseDb = new Float32Array(96);
   readonly aptScanline = new Uint8Array(256);
 
+  // Rolling 256x480 NOAA APT image raster buffer for PNG export
+  private static readonly APT_IMAGE_HEIGHT = 480;
+  private readonly aptImageHistory = new Uint8Array(256 * DspProcessor.APT_IMAGE_HEIGHT);
+  private aptTotalLinesWritten = 0;
+
   // ADS-B, AIS & NOAA APT real-signal telemetry state
   private adsbPreambleHits = 0;
   private adsbValidFrames = 0;
+  private adsbCprCache = new Map<string, AdsbCprCacheEntry>();
   private aisFlagHits = 0;
   private aisValidFrames = 0;
   private aisSymPhase = 0;
@@ -742,6 +859,7 @@ export class DspProcessor {
   private aisByteBuf = new Uint8Array(64);
   private aisBitInByte = 0;
   private aisByteCount = 0;
+  private aisVesselNames = new Map<string, string>();
   private aptCarrierPhase = 0;
   private aptLpI = 0;
   private aptLpQ = 0;
@@ -764,6 +882,17 @@ export class DspProcessor {
     this.cu8ByteCount = 0;
   }
 
+  buildRecordedCu8Bytes(): Uint8Array | null {
+    if (this.cu8ByteCount === 0 || this.cu8Chunks.length === 0) return null;
+    const out = new Uint8Array(this.cu8ByteCount);
+    let offset = 0;
+    for (const c of this.cu8Chunks) {
+      out.set(c, offset);
+      offset += c.byteLength;
+    }
+    return out;
+  }
+
   buildRecordedCu8Blob(): Blob | null {
     if (this.cu8ByteCount === 0 || this.cu8Chunks.length === 0) return null;
     const parts: BlobPart[] = this.cu8Chunks.map((c) => {
@@ -772,6 +901,76 @@ export class DspProcessor {
       return ab;
     });
     return new Blob(parts, { type: 'application/octet-stream' });
+  }
+
+  getRecordedWavByteCount(): number {
+    return this.wavByteCount;
+  }
+
+  clearRecordedWav(): void {
+    this.wavChunks = [];
+    this.wavByteCount = 0;
+  }
+
+  buildRecordedWavBytes(): Uint8Array | null {
+    if (this.wavByteCount === 0 || this.wavChunks.length === 0) return null;
+    const out = new Uint8Array(44 + this.wavByteCount);
+    const view = new DataView(out.buffer);
+    const sr = this.wavSampleRate || 48000;
+    const numChannels = 2;
+    const bitsPerSample = 16;
+    const byteRate = sr * numChannels * (bitsPerSample / 8);
+    const blockAlign = numChannels * (bitsPerSample / 8);
+
+    // RIFF header
+    out.set([0x52, 0x49, 0x46, 0x46], 0); // "RIFF"
+    view.setUint32(4, 36 + this.wavByteCount, true);
+    out.set([0x57, 0x41, 0x56, 0x45], 8); // "WAVE"
+    // fmt chunk
+    out.set([0x66, 0x6d, 0x74, 0x20], 12); // "fmt "
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); // PCM
+    view.setUint16(22, numChannels, true);
+    view.setUint32(24, sr, true);
+    view.setUint32(28, byteRate, true);
+    view.setUint16(32, blockAlign, true);
+    view.setUint16(34, bitsPerSample, true);
+    // data chunk
+    out.set([0x64, 0x61, 0x74, 0x61], 36); // "data"
+    view.setUint32(40, this.wavByteCount, true);
+
+    let offset = 44;
+    for (const c of this.wavChunks) {
+      out.set(c, offset);
+      offset += c.byteLength;
+    }
+    return out;
+  }
+
+  buildRecordedWavBlob(): Blob | null {
+    const bytes = this.buildRecordedWavBytes();
+    if (!bytes) return null;
+    const copy = new ArrayBuffer(bytes.byteLength);
+    new Uint8Array(copy).set(bytes);
+    return new Blob([copy], { type: 'audio/wav' });
+  }
+
+  exportAptImageData(): { width: number; height: number; pixels: Uint8Array } | null {
+    const lines = Math.min(this.aptTotalLinesWritten, DspProcessor.APT_IMAGE_HEIGHT);
+    if (lines <= 0) return null;
+    const out = new Uint8Array(256 * lines);
+    const startLine =
+      this.aptTotalLinesWritten <= DspProcessor.APT_IMAGE_HEIGHT
+        ? 0
+        : this.aptTotalLinesWritten % DspProcessor.APT_IMAGE_HEIGHT;
+    for (let r = 0; r < lines; r++) {
+      const srcRow = (startLine + r) % DspProcessor.APT_IMAGE_HEIGHT;
+      out.set(
+        this.aptImageHistory.subarray(srcRow * 256, srcRow * 256 + 256),
+        r * 256
+      );
+    }
+    return { width: 256, height: lines, pixels: out };
   }
 
   resetTransientState(): void {
@@ -814,7 +1013,18 @@ export class DspProcessor {
     this.nrNoiseFloor = 0.01;
     this.limiterEnv = 1.0;
     this.pilotPhase = 0;
+    this.pilotPllFreq = 0;
     this.pilotPowerAcc = 0;
+    this.basebandStereoDiffLpf = 0;
+    this.prevBbStereoDiff = 0;
+    this.deEmphPrevR = 0;
+    this.fmAudioDcInR = 0;
+    this.fmAudioDcOutR = 0;
+    this.toneDecimAcc = 0;
+    this.toneDecimCount = 0;
+    this.toneBufPtr = 0;
+    this.lastCtcssHz = null;
+    this.dtmfActiveDigit = null;
     this.audioFftRing.fill(0);
     this.audioFftRingPtr = 0;
     this.aisSymPhase = 0;
@@ -834,12 +1044,19 @@ export class DspProcessor {
     this.rdsConstellation.fill(0);
     this.audioWaveform.fill(0);
     this.aptScanline.fill(0);
+    this.aptImageHistory.fill(0);
+    this.aptTotalLinesWritten = 0;
     this.adsbPreambleHits = 0;
     this.adsbValidFrames = 0;
+    this.adsbCprCache.clear();
     this.aisFlagHits = 0;
     this.aisValidFrames = 0;
+    this.aisVesselNames.clear();
     this.aptLineCount = 0;
     this.aptSyncLocked = false;
+    this.dtmfDigits = '';
+    this.lastDtmfCandidate = null;
+    this.sMeterDbmSmooth = -105;
     this.trackerTargets.clear();
     this.resetTransientState();
     this.rdsDecoder.reset();
@@ -1048,11 +1265,14 @@ export class DspProcessor {
     const interRate = params.sampleRateHz / decimFactor;
     let decimCount = 0;
 
+    const maxDecim = 16384;
     if (!params.dagCanRun) {
       this.audioWaveform.fill(0);
       this.audioFftDbm.fill(-95);
       this.filteredFftDbm.fill(-105);
-      this.audioSink.setEnabled(false);
+      if (typeof window !== 'undefined' && params.targetAudioRate === undefined) {
+        this.audioSink.setEnabled(false);
+      }
       this.rdsConstellation.fill(0);
       return {
         fftDbm: this.fftDbm,
@@ -1085,10 +1305,23 @@ export class DspProcessor {
           aptSyncLocked: this.aptSyncLocked,
           targets: [],
         },
+        toneSnapshot: {
+          ctcssHz: null,
+          dtmfDigits: this.dtmfDigits,
+          dtmfActiveDigit: null,
+          sMeterDbm: peakDbm,
+          sMeterLabel: DspProcessor.formatSMeter(peakDbm),
+          stereoPilotLocked: false,
+          pfbChannelDbm: [],
+        },
+        audioCount: 0,
+        audioActive: false,
+        cu8Bytes: this.cu8ByteCount,
+        wavBytes: this.wavByteCount,
+        aptImageLines: Math.min(this.aptTotalLinesWritten, DspProcessor.APT_IMAGE_HEIGHT),
       };
     }
 
-    const maxDecim = 16384;
     if (params.firConnected) {
       const ncoStep = (-2 * Math.PI * totalOffsetHz) / params.sampleRateHz;
       const TAPS = this.firNumTaps;
@@ -1172,10 +1405,10 @@ export class DspProcessor {
 
     const squelched = params.squelchEnabled && peakDbm < params.squelchThresholdDb;
 
-    // 4. Demodulator Stage (WBFM / NFM / AM / SAM / SSB)
+    // 4. Demodulator Stage (WBFM Stereo 19kHz PLL + 38kHz L-R / NFM / AM / SAM / SSB)
     let mpxCount = 0;
     let audioCount = 0;
-    const targetAudioRate = this.audioSink.getActualSampleRate();
+    const targetAudioRate = params.targetAudioRate ?? this.audioSink.getActualSampleRate();
     const phaseStep = targetAudioRate / interRate;
     const hasDeEmph = params.deEmphasisUs > 0;
     const tau = Math.max(1e-6, params.deEmphasisUs * 1e-6);
@@ -1190,6 +1423,11 @@ export class DspProcessor {
     const fmDcAlpha = Math.max(0.98, 1 - (2 * Math.PI * 25) / targetAudioRate);
     const samLoopGain = Math.min(0.12, (2 * Math.PI * params.samPllBwHz) / interRate);
     const ssbWeaverStep = ((params.ssbSideband === 'USB' ? 1 : -1) * 2 * Math.PI * 1500) / interRate;
+
+    const trackPilot =
+      (params.demodMode === 'wbfm' && params.stereoMode) || params.rdsConnected;
+    const useStereoDecode =
+      params.demodMode === 'wbfm' && params.stereoMode && this.pilotPowerAcc > 0.014;
 
     if ((params.demodMode !== 'none' || params.rdsConnected) && decimCount > 0 && !squelched) {
       let pilotI = 0;
@@ -1209,17 +1447,33 @@ export class DspProcessor {
           this.prevDiscQ = curQ;
         }
 
+        if (trackPilot) {
+          const c19 = Math.cos(this.pilotPhase);
+          const s19 = Math.sin(this.pilotPhase);
+          pilotI += dPhi * c19;
+          pilotQ += dPhi * s19;
+          const pErr = Math.max(-0.5, Math.min(0.5, -dPhi * s19));
+          this.pilotPllFreq = Math.max(
+            -0.004,
+            Math.min(0.004, this.pilotPllFreq + pErr * 0.000012)
+          );
+          this.pilotPhase =
+            (this.pilotPhase + pilotStep + this.pilotPllFreq + pErr * 0.0035) % (2 * Math.PI);
+        }
+
         if (params.rdsConnected) {
           this.mpxBuf[mpxCount++] = dPhi;
-          this.pilotPhase = (this.pilotPhase + pilotStep) % (2 * Math.PI);
-          pilotI += dPhi * Math.cos(this.pilotPhase);
-          pilotQ += dPhi * Math.sin(this.pilotPhase);
         }
 
         if (params.demodMode !== 'none') {
           let bbRaw = 0;
+          let bbStereoDiffRaw = 0;
           if (params.demodMode === 'wbfm') {
             bbRaw = Math.max(-1, Math.min(1, dPhi * 0.58));
+            if (useStereoDecode) {
+              const c38 = Math.cos(2 * this.pilotPhase);
+              bbStereoDiffRaw = Math.max(-1, Math.min(1, dPhi * c38 * 2.0 * 0.58));
+            }
           } else if (params.demodMode === 'nfm') {
             bbRaw = Math.max(-1, Math.min(1, dPhi * nfmGain));
           } else if (params.demodMode === 'am') {
@@ -1234,8 +1488,12 @@ export class DspProcessor {
             const rotI = curI * c + curQ * s;
             const rotQ = -curI * s + curQ * c;
             const err = Math.atan2(rotQ, Math.abs(rotI) + 1e-6);
-            this.samPllFreq = Math.max(-0.08, Math.min(0.08, this.samPllFreq + samLoopGain * 0.05 * err));
-            this.samPllPhase = (this.samPllPhase + this.samPllFreq + samLoopGain * err) % (2 * Math.PI);
+            this.samPllFreq = Math.max(
+              -0.08,
+              Math.min(0.08, this.samPllFreq + samLoopGain * 0.05 * err)
+            );
+            this.samPllPhase =
+              (this.samPllPhase + this.samPllFreq + samLoopGain * err) % (2 * Math.PI);
             const ac = rotI - this.amDcPrevIn + amDcAlpha * this.amDcPrevOut;
             this.amDcPrevIn = rotI;
             this.amDcPrevOut = Number.isFinite(ac) ? ac : 0;
@@ -1250,10 +1508,20 @@ export class DspProcessor {
           this.basebandAudioLpf += bbAlpha * (bbRaw - this.basebandAudioLpf);
           if (!Number.isFinite(this.basebandAudioLpf)) this.basebandAudioLpf = 0;
 
+          if (useStereoDecode) {
+            this.basebandStereoDiffLpf += bbAlpha * (bbStereoDiffRaw - this.basebandStereoDiffLpf);
+            if (!Number.isFinite(this.basebandStereoDiffLpf)) this.basebandStereoDiffLpf = 0;
+          } else {
+            this.basebandStereoDiffLpf = 0;
+          }
+
           this.audioSamplePhase += phaseStep;
           if (this.audioSamplePhase >= 1) {
             this.audioSamplePhase -= 1;
-            const t = Math.max(0, Math.min(1, 1 - this.audioSamplePhase / Math.max(1e-6, phaseStep)));
+            const t = Math.max(
+              0,
+              Math.min(1, 1 - this.audioSamplePhase / Math.max(1e-6, phaseStep))
+            );
             const interp = this.prevBbAudio + t * (this.basebandAudioLpf - this.prevBbAudio);
 
             if (audioCount < this.audioBuf.length) {
@@ -1267,20 +1535,47 @@ export class DspProcessor {
                   this.deEmphPrev - this.fmAudioDcIn + fmDcAlpha * this.fmAudioDcOut;
                 this.fmAudioDcIn = this.deEmphPrev;
                 this.fmAudioDcOut = Number.isFinite(dcRemoved) ? dcRemoved : 0;
-                const stereoScale =
-                  params.demodMode === 'wbfm' && !params.stereoMode ? 0.9 : 1.0;
-                this.audioBuf[audioCount++] = Math.max(
-                  -1,
-                  Math.min(1, this.fmAudioDcOut * stereoScale)
-                );
+
+                if (useStereoDecode) {
+                  const interpDiff =
+                    this.prevBbStereoDiff +
+                    t * (this.basebandStereoDiffLpf - this.prevBbStereoDiff);
+                  if (hasDeEmph) {
+                    this.deEmphPrevR =
+                      interpDiff * (1 - deEmphAlpha) + this.deEmphPrevR * deEmphAlpha;
+                  } else {
+                    this.deEmphPrevR = interpDiff;
+                  }
+                  const dcDiff =
+                    this.deEmphPrevR - this.fmAudioDcInR + fmDcAlpha * this.fmAudioDcOutR;
+                  this.fmAudioDcInR = this.deEmphPrevR;
+                  this.fmAudioDcOutR = Number.isFinite(dcDiff) ? dcDiff : 0;
+
+                  const left = this.fmAudioDcOut + this.fmAudioDcOutR;
+                  const right = this.fmAudioDcOut - this.fmAudioDcOutR;
+                  this.audioBuf[audioCount] = Math.max(-1, Math.min(1, left));
+                  this.audioBufR[audioCount] = Math.max(-1, Math.min(1, right));
+                  audioCount++;
+                } else {
+                  const monoScale =
+                    params.demodMode === 'wbfm' && !params.stereoMode ? 0.9 : 1.0;
+                  const mono = Math.max(-1, Math.min(1, this.fmAudioDcOut * monoScale));
+                  this.audioBuf[audioCount] = mono;
+                  this.audioBufR[audioCount] = mono;
+                  audioCount++;
+                }
               } else {
                 const gained = interp * (params.amAgcEnabled ? this.amAudioGain : 1.8);
                 amSqAcc += interp * interp;
-                this.audioBuf[audioCount++] = Math.max(-1, Math.min(1, gained));
+                const val = Math.max(-1, Math.min(1, gained));
+                this.audioBuf[audioCount] = val;
+                this.audioBufR[audioCount] = val;
+                audioCount++;
               }
             }
           }
           this.prevBbAudio = this.basebandAudioLpf;
+          this.prevBbStereoDiff = this.basebandStereoDiffLpf;
         }
       }
 
@@ -1294,7 +1589,7 @@ export class DspProcessor {
         this.amAudioGain = this.amAudioGain * 0.9 + target * 0.1;
       }
 
-      if (params.rdsConnected) {
+      if (trackPilot) {
         const pilotMag = Math.sqrt(pilotI * pilotI + pilotQ * pilotQ) / Math.max(1, decimCount);
         this.pilotPowerAcc = this.pilotPowerAcc * 0.85 + pilotMag * 0.15;
       } else {
@@ -1302,11 +1597,12 @@ export class DspProcessor {
       }
     }
 
-    const stereoPilotDetected = params.demodMode === 'wbfm' && this.pilotPowerAcc > 0.018;
+    const stereoPilotDetected = params.demodMode === 'wbfm' && this.pilotPowerAcc > 0.014;
 
-    // 4b. Audio Conditioning Stages (Bandpass, Notch, CW Peak, DNR/Wiener, VAD, Limiter)
+    // 4b. Audio Conditioning Stages (preserves stereo side diff for WBFM Stereo)
     if (audioCount > 0) {
       const fs = targetAudioRate;
+      const preserveStereo = useStereoDecode;
 
       if (params.audioFilterConnected) {
         const useHpf = params.audioHpfHz > 0;
@@ -1317,7 +1613,11 @@ export class DspProcessor {
         const linearGain = Math.pow(10, params.audioGainDb / 20);
 
         for (let i = 0; i < audioCount; i++) {
-          let s = this.audioBuf[i];
+          const midIn = preserveStereo
+            ? 0.5 * (this.audioBuf[i] + this.audioBufR[i])
+            : this.audioBuf[i];
+          const sideIn = preserveStereo ? 0.5 * (this.audioBuf[i] - this.audioBufR[i]) : 0;
+          let s = midIn;
           if (useHpf) {
             const hp = hpfAlpha * (this.audioHpfPrevOut + s - this.audioHpfPrevIn);
             this.audioHpfPrevIn = s;
@@ -1326,7 +1626,10 @@ export class DspProcessor {
           }
           this.audioLpfPrevOut = this.audioLpfPrevOut + lpfAlpha * (s - this.audioLpfPrevOut);
           if (!Number.isFinite(this.audioLpfPrevOut)) this.audioLpfPrevOut = 0;
-          this.audioBuf[i] = Math.max(-1, Math.min(1, this.audioLpfPrevOut * linearGain));
+          const midOut = this.audioLpfPrevOut * linearGain;
+          const sideOut = sideIn * linearGain;
+          this.audioBuf[i] = Math.max(-1, Math.min(1, midOut + sideOut));
+          this.audioBufR[i] = Math.max(-1, Math.min(1, midOut - sideOut));
         }
       }
 
@@ -1340,13 +1643,18 @@ export class DspProcessor {
         const a1 = b1;
         const a2 = (1 - alpha) * b0;
         for (let i = 0; i < audioCount; i++) {
-          const x = this.audioBuf[i];
-          const y = b0 * x + b1 * this.notchX1 + b2 * this.notchX2 - a1 * this.notchY1 - a2 * this.notchY2;
+          const x = preserveStereo
+            ? 0.5 * (this.audioBuf[i] + this.audioBufR[i])
+            : this.audioBuf[i];
+          const side = preserveStereo ? 0.5 * (this.audioBuf[i] - this.audioBufR[i]) : 0;
+          const y =
+            b0 * x + b1 * this.notchX1 + b2 * this.notchX2 - a1 * this.notchY1 - a2 * this.notchY2;
           this.notchX2 = this.notchX1;
           this.notchX1 = x;
           this.notchY2 = this.notchY1;
           this.notchY1 = Number.isFinite(y) ? y : 0;
-          this.audioBuf[i] = Math.max(-1, Math.min(1, this.notchY1));
+          this.audioBuf[i] = Math.max(-1, Math.min(1, this.notchY1 + side));
+          this.audioBufR[i] = Math.max(-1, Math.min(1, this.notchY1 - side));
         }
       }
 
@@ -1366,7 +1674,9 @@ export class DspProcessor {
           this.cwX1 = x;
           this.cwY2 = this.cwY1;
           this.cwY1 = Number.isFinite(y) ? y : 0;
-          this.audioBuf[i] = Math.max(-1, Math.min(1, this.cwY1 * 1.4));
+          const val = Math.max(-1, Math.min(1, this.cwY1 * 1.4));
+          this.audioBuf[i] = val;
+          this.audioBufR[i] = val;
         }
       }
 
@@ -1380,9 +1690,9 @@ export class DspProcessor {
         const thresh = this.nrNoiseFloor * (1 + (params.nrStrength / 100) * 2.5);
         const atten = 1 - (params.nrStrength / 100) * 0.72;
         for (let i = 0; i < audioCount; i++) {
-          const s = this.audioBuf[i];
-          if (Math.abs(s) < thresh) {
-            this.audioBuf[i] = s * atten;
+          if (Math.abs(this.audioBuf[i]) < thresh && Math.abs(this.audioBufR[i]) < thresh) {
+            this.audioBuf[i] *= atten;
+            this.audioBufR[i] *= atten;
           }
         }
       }
@@ -1392,26 +1702,31 @@ export class DspProcessor {
         for (let i = 0; i < audioCount; i++) sq += this.audioBuf[i] * this.audioBuf[i];
         const db = 10 * Math.log10(sq / audioCount + 1e-9);
         if (db < params.vadThresholdDb) {
-          for (let i = 0; i < audioCount; i++) this.audioBuf[i] *= 0.08;
+          for (let i = 0; i < audioCount; i++) {
+            this.audioBuf[i] *= 0.08;
+            this.audioBufR[i] *= 0.08;
+          }
         }
       }
 
       if (params.limiterConnected) {
         const ceilLin = Math.pow(10, Math.min(0, params.limiterCeilingDb) / 20);
         for (let i = 0; i < audioCount; i++) {
-          const s = this.audioBuf[i];
-          const abs = Math.abs(s);
+          const sl = this.audioBuf[i];
+          const sr = this.audioBufR[i];
+          const abs = Math.max(Math.abs(sl), Math.abs(sr));
           const desired = abs > ceilLin ? ceilLin / abs : 1.0;
           this.limiterEnv =
             desired < this.limiterEnv
               ? this.limiterEnv * 0.8 + desired * 0.2
               : this.limiterEnv * 0.995 + desired * 0.005;
-          this.audioBuf[i] = Math.max(-1, Math.min(1, s * this.limiterEnv));
+          this.audioBuf[i] = Math.max(-1, Math.min(1, sl * this.limiterEnv));
+          this.audioBufR[i] = Math.max(-1, Math.min(1, sr * this.limiterEnv));
         }
       }
     }
 
-    // 5. Web Audio Sink, Oscilloscope & Real Audio Spectrum (0-24 kHz)
+    // 5. Audio Sink, WAV Recorder, Oscilloscope & Real Audio Spectrum (0-24 kHz)
     const audioActive =
       params.demodMode !== 'none' &&
       params.audioSinkConnected &&
@@ -1420,7 +1735,7 @@ export class DspProcessor {
 
     if (params.demodMode !== 'none' && params.demodEnabled && !squelched && audioCount > 0) {
       for (let i = 0; i < audioCount; i++) {
-        this.audioFftRing[this.audioFftRingPtr] = this.audioBuf[i];
+        this.audioFftRing[this.audioFftRingPtr] = 0.5 * (this.audioBuf[i] + this.audioBufR[i]);
         this.audioFftRingPtr = (this.audioFftRingPtr + 1) & 1023;
       }
       this.audioFft.computeRealAudioSpectrumDb(
@@ -1437,13 +1752,89 @@ export class DspProcessor {
         const srcIdx = Math.min(audioCount - 1, Math.floor((i * audioCount) / 256));
         this.audioWaveform[i] = this.audioBuf[srcIdx];
       }
-      this.audioSink.setVolume(params.volume / 100);
-      this.audioSink.setEnabled(true);
-      this.audioSink.pushAudioSamples(this.audioBuf, audioCount);
+      if (params.wavRecordingEnabled && this.wavByteCount < DspProcessor.MAX_CU8_BYTES) {
+        this.wavSampleRate = targetAudioRate;
+        const maxPairs = Math.floor((DspProcessor.MAX_CU8_BYTES - this.wavByteCount) / 4);
+        const writePairs = Math.min(audioCount, maxPairs);
+        if (writePairs > 0) {
+          const chunk = new Uint8Array(writePairs * 4);
+          const dv = new DataView(chunk.buffer);
+          for (let i = 0; i < writePairs; i++) {
+            const l = Math.max(-32768, Math.min(32767, Math.round(this.audioBuf[i] * 32767)));
+            const r = Math.max(-32768, Math.min(32767, Math.round(this.audioBufR[i] * 32767)));
+            dv.setInt16(i * 4, l, true);
+            dv.setInt16(i * 4 + 2, r, true);
+          }
+          this.wavChunks.push(chunk);
+          this.wavByteCount += writePairs * 4;
+        }
+      }
+      if (typeof window !== 'undefined' && params.targetAudioRate === undefined) {
+        this.audioSink.setVolume(params.volume / 100);
+        this.audioSink.setEnabled(true);
+        this.audioSink.pushStereoAudioSamples(this.audioBuf, this.audioBufR, audioCount);
+      }
     } else {
       this.audioWaveform.fill(0);
-      this.audioSink.setEnabled(false);
+      if (typeof window !== 'undefined' && params.targetAudioRate === undefined) {
+        this.audioSink.setEnabled(false);
+      }
     }
+
+    // 5b. Real Goertzel CTCSS / DTMF Tone Decoders, S-Meter & PFB Sub-Channel Power
+    if ((params.ctcssEnabled || params.dtmfEnabled) && audioCount > 0 && !squelched) {
+      const decimN = Math.max(1, Math.round(targetAudioRate / 8000));
+      const actualToneFs = targetAudioRate / decimN;
+      for (let i = 0; i < audioCount; i++) {
+        this.toneDecimAcc += 0.5 * (this.audioBuf[i] + this.audioBufR[i]);
+        this.toneDecimCount++;
+        if (this.toneDecimCount >= decimN) {
+          this.toneBuf8k[this.toneBufPtr++] = this.toneDecimAcc / this.toneDecimCount;
+          this.toneDecimAcc = 0;
+          this.toneDecimCount = 0;
+          if (this.toneBufPtr >= 800) {
+            if (params.ctcssEnabled) {
+              this.detectCtcssTone(800, actualToneFs);
+            }
+            if (params.dtmfEnabled) {
+              this.detectDtmfTone(800, actualToneFs);
+            }
+            this.toneBufPtr = 0;
+          }
+        }
+      }
+    } else if (squelched || params.demodMode === 'none') {
+      this.lastCtcssHz = null;
+      this.dtmfActiveDigit = null;
+      this.lastDtmfCandidate = null;
+    }
+
+    this.sMeterDbmSmooth = this.sMeterDbmSmooth * 0.72 + peakDbm * 0.28;
+    const pfbChannelDbm: number[] = [];
+    if (params.pfbConnected) {
+      const m = params.pfbChannels ?? 8;
+      const binsPerCh = Math.floor(2048 / m);
+      for (let ch = 0; ch < m; ch++) {
+        const start = ch * binsPerCh;
+        const end = Math.min(2048, start + binsPerCh);
+        let maxDb = -105;
+        for (let b = start; b < end; b++) {
+          if (Math.abs(b - 1024) <= 3) continue;
+          if (this.fftDbm[b] > maxDb) maxDb = this.fftDbm[b];
+        }
+        pfbChannelDbm.push(Number(maxDb.toFixed(1)));
+      }
+    }
+
+    const toneSnapshot: ToneDecoderSnapshot = {
+      ctcssHz: params.ctcssEnabled ? this.lastCtcssHz : null,
+      dtmfDigits: this.dtmfDigits,
+      dtmfActiveDigit: params.dtmfEnabled ? this.dtmfActiveDigit : null,
+      sMeterDbm: Number(this.sMeterDbmSmooth.toFixed(1)),
+      sMeterLabel: DspProcessor.formatSMeter(this.sMeterDbmSmooth),
+      stereoPilotLocked: stereoPilotDetected,
+      pfbChannelDbm,
+    };
 
     // 6. Real 57 kHz RDS BPSK Decoder on MPX Baseband
     let rds: RdsDecodedFrame;
@@ -1494,7 +1885,126 @@ export class DspProcessor {
       snrDb,
       rds,
       tracker,
+      toneSnapshot,
+      audioLeft: this.audioBuf,
+      audioRight: this.audioBufR,
+      audioCount,
+      audioActive,
+      cu8Bytes: this.cu8ByteCount,
+      wavBytes: this.wavByteCount,
+      aptImageLines: Math.min(this.aptTotalLinesWritten, DspProcessor.APT_IMAGE_HEIGHT),
     };
+  }
+
+  private static formatSMeter(dbm: number): string {
+    if (dbm <= -121) return 'S1';
+    if (dbm >= -73) {
+      const over = Math.round(dbm + 73);
+      return over > 0 ? `S9+${over}dB` : 'S9';
+    }
+    const sUnit = Math.max(1, Math.min(9, Math.round(9 - (-73 - dbm) / 6)));
+    return `S${sUnit}`;
+  }
+
+  private goertzelEnergy(len: number, targetHz: number, fs: number): number {
+    const omega = (2 * Math.PI * targetHz) / fs;
+    const coeff = 2 * Math.cos(omega);
+    let q0 = 0;
+    let q1 = 0;
+    let q2 = 0;
+    for (let i = 0; i < len; i++) {
+      q0 = coeff * q1 - q2 + this.toneBuf8k[i];
+      q2 = q1;
+      q1 = q0;
+    }
+    return q1 * q1 + q2 * q2 - q1 * q2 * coeff;
+  }
+
+  private detectCtcssTone(len: number, fs: number): void {
+    let totalSq = 0;
+    for (let i = 0; i < len; i++) {
+      totalSq += this.toneBuf8k[i] * this.toneBuf8k[i];
+    }
+    if (totalSq < 1e-4) {
+      this.lastCtcssHz = null;
+      return;
+    }
+    let bestHz = CTCSS_TONES_HZ[0];
+    let bestPow = 0;
+    let secondPow = 0;
+    for (let k = 0; k < CTCSS_TONES_HZ.length; k++) {
+      const p = this.goertzelEnergy(len, CTCSS_TONES_HZ[k], fs);
+      if (p > bestPow) {
+        secondPow = bestPow;
+        bestPow = p;
+        bestHz = CTCSS_TONES_HZ[k];
+      } else if (p > secondPow) {
+        secondPow = p;
+      }
+    }
+    const ratio = bestPow / Math.max(1e-9, secondPow);
+    const normEnergy = bestPow / (len * totalSq);
+    if (ratio > 2.2 && normEnergy > 0.012) {
+      this.lastCtcssHz = bestHz;
+    } else {
+      this.lastCtcssHz = null;
+    }
+  }
+
+  private detectDtmfTone(len: number, fs: number): void {
+    let totalSq = 0;
+    for (let i = 0; i < len; i++) {
+      totalSq += this.toneBuf8k[i] * this.toneBuf8k[i];
+    }
+    if (totalSq < 2e-4) {
+      this.dtmfActiveDigit = null;
+      this.lastDtmfCandidate = null;
+      return;
+    }
+    let bestLowIdx = 0;
+    let bestLowPow = 0;
+    let secondLowPow = 0;
+    for (let r = 0; r < 4; r++) {
+      const p = this.goertzelEnergy(len, DTMF_LOW_HZ[r], fs);
+      if (p > bestLowPow) {
+        secondLowPow = bestLowPow;
+        bestLowPow = p;
+        bestLowIdx = r;
+      } else if (p > secondLowPow) {
+        secondLowPow = p;
+      }
+    }
+    let bestHighIdx = 0;
+    let bestHighPow = 0;
+    let secondHighPow = 0;
+    for (let c = 0; c < 4; c++) {
+      const p = this.goertzelEnergy(len, DTMF_HIGH_HZ[c], fs);
+      if (p > bestHighPow) {
+        secondHighPow = bestHighPow;
+        bestHighPow = p;
+        bestHighIdx = c;
+      } else if (p > secondHighPow) {
+        secondHighPow = p;
+      }
+    }
+    const twistOk =
+      bestLowPow > 0 &&
+      bestHighPow > 0 &&
+      bestLowPow / Math.max(1e-9, secondLowPow) > 3.2 &&
+      bestHighPow / Math.max(1e-9, secondHighPow) > 3.2 &&
+      (bestLowPow + bestHighPow) / (len * totalSq) > 0.14;
+
+    if (twistOk) {
+      const digit = DTMF_KEYS[bestLowIdx][bestHighIdx];
+      this.dtmfActiveDigit = digit;
+      if (digit !== this.lastDtmfCandidate) {
+        this.lastDtmfCandidate = digit;
+        this.dtmfDigits = (this.dtmfDigits + digit).slice(-24);
+      }
+    } else {
+      this.dtmfActiveDigit = null;
+      this.lastDtmfCandidate = null;
+    }
   }
 
   private static computeCrc24ModeS(bytes: Uint8Array, lenBytes: number): number {
@@ -1509,6 +2019,95 @@ export class DspProcessor {
     const msgCrc =
       (bytes[lenBytes - 3] << 16) | (bytes[lenBytes - 2] << 8) | bytes[lenBytes - 1];
     return (crc ^ msgCrc) & 0xffffff;
+  }
+
+  private static checkHdlcCrcCcitt(bytes: Uint8Array, lenBytes: number): boolean {
+    if (lenBytes < 4) return false;
+    let crc = 0xffff;
+    for (let i = 0; i < lenBytes; i++) {
+      let data = bytes[i];
+      for (let b = 0; b < 8; b++) {
+        const mix = (crc ^ data) & 0x01;
+        crc >>>= 1;
+        if (mix) crc ^= 0x8408;
+        data >>>= 1;
+      }
+    }
+    return (crc & 0xffff) === 0xf0b8;
+  }
+
+  private static getBitsMsb(bytes: Uint8Array, bitStart: number, bitLen: number): number {
+    let val = 0;
+    for (let i = 0; i < bitLen; i++) {
+      const bPos = bitStart + i;
+      const byteIdx = bPos >>> 3;
+      const bitInByte = 7 - (bPos & 7);
+      const bit = byteIdx < bytes.length ? (bytes[byteIdx] >>> bitInByte) & 1 : 0;
+      val = val * 2 + bit;
+    }
+    return val;
+  }
+
+  private static getSignedBitsMsb(bytes: Uint8Array, bitStart: number, bitLen: number): number {
+    const unsigned = DspProcessor.getBitsMsb(bytes, bitStart, bitLen);
+    const signBit = Math.pow(2, bitLen - 1);
+    return unsigned >= signBit ? unsigned - Math.pow(2, bitLen) : unsigned;
+  }
+
+  private static solveAdsbLocalCpr(
+    latCpr: number,
+    lonCpr: number,
+    fOdd: number,
+    refLat: number,
+    refLon: number
+  ): [number, number] | null {
+    const dLat = 360 / (60 - fOdd);
+    const yz = latCpr / 131072;
+    const j = Math.floor(refLat / dLat) + Math.floor(0.5 + cprMod(refLat, dLat) / dLat - yz);
+    const lat = dLat * (j + yz);
+    if (lat < -85 || lat > 85) return null;
+
+    const nl = cprNl(lat);
+    const ni = Math.max(1, nl - fOdd);
+    const dLon = 360 / ni;
+    const xz = lonCpr / 131072;
+    const m = Math.floor(refLon / dLon) + Math.floor(0.5 + cprMod(refLon, dLon) / dLon - xz);
+    let lon = dLon * (m + xz);
+    if (lon > 180) lon -= 360;
+    if (lon < -180) lon += 360;
+    return [lat, lon];
+  }
+
+  private static solveAdsbGlobalCpr(
+    evenLatCpr: number,
+    evenLonCpr: number,
+    oddLatCpr: number,
+    oddLonCpr: number,
+    latestOdd: boolean
+  ): [number, number] | null {
+    const yz0 = evenLatCpr / 131072;
+    const yz1 = oddLatCpr / 131072;
+    const xz0 = evenLonCpr / 131072;
+    const xz1 = oddLonCpr / 131072;
+    const dLat0 = 360 / 60;
+    const dLat1 = 360 / 59;
+    const j = Math.floor(59 * yz0 - 60 * yz1 + 0.5);
+    let rlat0 = dLat0 * (cprMod(j, 60) + yz0);
+    let rlat1 = dLat1 * (cprMod(j, 59) + yz1);
+    if (rlat0 >= 270) rlat0 -= 360;
+    if (rlat1 >= 270) rlat1 -= 360;
+    if (cprNl(rlat0) !== cprNl(rlat1)) return null;
+
+    const lat = latestOdd ? rlat1 : rlat0;
+    if (lat < -85 || lat > 85) return null;
+    const nl = cprNl(lat);
+    const ni = Math.max(1, nl - (latestOdd ? 1 : 0));
+    const dLon = 360 / ni;
+    const m = Math.floor(xz0 * (nl - 1) - xz1 * nl + 0.5);
+    let lon = dLon * (cprMod(m, ni) + (latestOdd ? xz1 : xz0));
+    if (lon > 180) lon -= 360;
+    if (lon < -180) lon += 360;
+    return [lat, lon];
   }
 
   private runTelemetryDecoders(
@@ -1542,7 +2141,7 @@ export class DspProcessor {
         ? 'adsb'
         : 'standby';
 
-    // A. Real Mode-S 1090 MHz PPM Preamble & CRC-24 Detector (2+ MSPS wideband IQ)
+    // A. Real Mode-S 1090 MHz PPM Preamble, CRC-24, Callsign, Altitude, Velocity & CPR Position Decoder
     if (params.adsbEnabled && rawCount > 260 && !squelched) {
       const mag = new Float32Array(rawCount);
       let sumMag = 0;
@@ -1571,7 +2170,11 @@ export class DspProcessor {
 
         const high = (p0 + p1 + p2 + p3) * 0.25;
         const low = (l0 + l1 + l2) / 3;
-        if (high > noiseFloor * snrMult && high > low * 2.1 && Math.min(p0, p1, p2, p3) > low * 1.45) {
+        if (
+          high > noiseFloor * snrMult &&
+          high > low * 2.1 &&
+          Math.min(p0, p1, p2, p3) > low * 1.45
+        ) {
           this.adsbPreambleHits++;
           const dataStart = idx + Math.round(8.0 * spUs);
           frameBytes.fill(0);
@@ -1595,14 +2198,128 @@ export class DspProcessor {
               frameBytes[1].toString(16).padStart(2, '0').toUpperCase() +
               frameBytes[2].toString(16).padStart(2, '0').toUpperCase() +
               frameBytes[3].toString(16).padStart(2, '0').toUpperCase();
-            const existing = this.trackerTargets.get(`icao-${icaoHex}`);
-            this.trackerTargets.set(`icao-${icaoHex}`, {
-              id: `icao-${icaoHex}`,
-              label: `ICAO ${icaoHex}`,
+            const key = `icao-${icaoHex}`;
+            const existing = this.trackerTargets.get(key);
+            const cprEntry = this.adsbCprCache.get(icaoHex) ?? {};
+
+            let nextLat = existing?.lat ?? params.stationLat;
+            let nextLon = existing?.lon ?? params.stationLon;
+            let nextAlt = cprEntry.altitudeFt ?? existing?.altitudeFt;
+            let nextSpeed = cprEntry.speedKnots ?? existing?.speedKnots;
+            let nextHeading = cprEntry.headingDeg ?? existing?.headingDeg ?? 0;
+
+            if (df === 17 || df === 18) {
+              const tc = (frameBytes[4] >>> 3) & 0x1f;
+              // TC 1..4: Aircraft Identification (Callsign)
+              if (tc >= 1 && tc <= 4) {
+                let cs = '';
+                for (let ci = 0; ci < 8; ci++) {
+                  const code = DspProcessor.getBitsMsb(frameBytes, 40 + ci * 6, 6);
+                  const ch = ADSB_CALLSIGN_CHARSET[code] ?? '_';
+                  if (ch !== '_' && ch !== '#') cs += ch;
+                }
+                if (cs.trim().length > 0) {
+                  cprEntry.callsign = cs.trim();
+                }
+              }
+              // TC 9..18: Airborne Position (Baro Altitude + CPR Lat/Lon)
+              if (tc >= 9 && tc <= 18) {
+                const altCode = ((frameBytes[5] << 4) | (frameBytes[6] >>> 4)) & 0xfff;
+                const qBit = (altCode >>> 4) & 1;
+                if (altCode !== 0 && qBit === 1) {
+                  const n = ((altCode & 0xfe0) >>> 1) | (altCode & 0x0f);
+                  nextAlt = n * 25 - 1000;
+                  cprEntry.altitudeFt = nextAlt;
+                }
+                const fOdd = (frameBytes[6] >>> 2) & 1;
+                const latCpr =
+                  ((frameBytes[6] & 0x03) << 15) |
+                  (frameBytes[7] << 7) |
+                  (frameBytes[8] >>> 1);
+                const lonCpr =
+                  ((frameBytes[8] & 0x01) << 16) | (frameBytes[9] << 8) | frameBytes[10];
+
+                if (fOdd === 0) {
+                  cprEntry.evenLat = latCpr;
+                  cprEntry.evenLon = lonCpr;
+                  cprEntry.evenTs = nowMs;
+                } else {
+                  cprEntry.oddLat = latCpr;
+                  cprEntry.oddLon = lonCpr;
+                  cprEntry.oddTs = nowMs;
+                }
+
+                let decodedPos: [number, number] | null = null;
+                if (
+                  cprEntry.evenLat !== undefined &&
+                  cprEntry.evenLon !== undefined &&
+                  cprEntry.oddLat !== undefined &&
+                  cprEntry.oddLon !== undefined &&
+                  Math.abs((cprEntry.evenTs ?? 0) - (cprEntry.oddTs ?? 0)) < 15000
+                ) {
+                  decodedPos = DspProcessor.solveAdsbGlobalCpr(
+                    cprEntry.evenLat,
+                    cprEntry.evenLon,
+                    cprEntry.oddLat,
+                    cprEntry.oddLon,
+                    fOdd === 1
+                  );
+                }
+                if (!decodedPos) {
+                  decodedPos = DspProcessor.solveAdsbLocalCpr(
+                    latCpr,
+                    lonCpr,
+                    fOdd,
+                    params.stationLat,
+                    params.stationLon
+                  );
+                }
+                if (decodedPos) {
+                  const dLatKm = (decodedPos[0] - params.stationLat) * 111;
+                  const dLonKm =
+                    (decodedPos[1] - params.stationLon) *
+                    111 *
+                    Math.max(0.2, Math.cos((params.stationLat * Math.PI) / 180));
+                  if (Math.hypot(dLatKm, dLonKm) < 750) {
+                    nextLat = decodedPos[0];
+                    nextLon = decodedPos[1];
+                  }
+                }
+              }
+              // TC 19: Airborne Velocity (Ground Speed & Track Angle)
+              if (tc === 19) {
+                const subtype = frameBytes[4] & 0x07;
+                if (subtype === 1 || subtype === 2) {
+                  const ewDir = (frameBytes[5] >>> 2) & 1;
+                  const ewVel = (((frameBytes[5] & 0x03) << 8) | frameBytes[6]) - 1;
+                  const nsDir = (frameBytes[7] >>> 7) & 1;
+                  const nsVel =
+                    (((frameBytes[7] & 0x7f) << 3) | (frameBytes[8] >>> 5)) - 1;
+                  if (ewVel >= 0 && nsVel >= 0) {
+                    const mult = subtype === 2 ? 4 : 1;
+                    const vx = (ewDir ? -ewVel : ewVel) * mult;
+                    const vy = (nsDir ? -nsVel : nsVel) * mult;
+                    nextSpeed = Math.round(Math.hypot(vx, vy));
+                    nextHeading = Math.round(
+                      ((Math.atan2(vx, vy) * 180) / Math.PI + 360) % 360
+                    );
+                    cprEntry.speedKnots = nextSpeed;
+                    cprEntry.headingDeg = nextHeading;
+                  }
+                }
+              }
+            }
+
+            this.adsbCprCache.set(icaoHex, cprEntry);
+            this.trackerTargets.set(key, {
+              id: key,
+              label: cprEntry.callsign ? `${cprEntry.callsign} (${icaoHex})` : `ICAO ${icaoHex}`,
               kind: 'aircraft',
-              lat: existing?.lat ?? params.stationLat,
-              lon: existing?.lon ?? params.stationLon,
-              headingDeg: existing?.headingDeg ?? 0,
+              lat: nextLat,
+              lon: nextLon,
+              headingDeg: nextHeading,
+              speedKnots: nextSpeed,
+              altitudeFt: nextAlt,
               rssiDb: Number((20 * Math.log10(high + 1e-6)).toFixed(1)),
               lastSeenMs: nowMs,
             });
@@ -1614,7 +2331,7 @@ export class DspProcessor {
       }
     }
 
-    // B. Real AIS 9600 bps GMSK NRZI + HDLC 0x7E Detector
+    // B. Real AIS 9600 bps GMSK NRZI + HDLC 0x7E + CRC-CCITT + ITU-R M.1371 Payload Decoder
     if (params.aisEnabled && decimCount > 16 && !squelched) {
       const symStep = 9600 / Math.max(48000, interRate);
       let prevI = this.decimatedIq[0];
@@ -1632,14 +2349,77 @@ export class DspProcessor {
         if (this.aisSymPhase >= 1.0) {
           this.aisSymPhase -= 1.0;
           const levelBit = dPhi >= 0 ? 1 : 0;
-          // NRZI decoding: no transition => 1, transition => 0
           const nrziBit = levelBit === this.aisPrevBit ? 1 : 0;
           this.aisPrevBit = levelBit;
 
           this.aisShiftByte = ((this.aisShiftByte >>> 1) | (nrziBit << 7)) & 0xff;
           if (this.aisShiftByte === 0x7e) {
-            if (this.aisInFrame && this.aisByteCount >= 18) {
+            if (
+              this.aisInFrame &&
+              this.aisByteCount >= 18 &&
+              DspProcessor.checkHdlcCrcCcitt(this.aisByteBuf, this.aisByteCount)
+            ) {
               this.aisValidFrames++;
+              const msgType = DspProcessor.getBitsMsb(this.aisByteBuf, 0, 6);
+              const mmsi = DspProcessor.getBitsMsb(this.aisByteBuf, 8, 30);
+              if (mmsi > 0) {
+                const mmsiStr = mmsi.toString().padStart(9, '0');
+                if ((msgType === 1 || msgType === 2 || msgType === 3) && this.aisByteCount >= 21) {
+                  const sogRaw = DspProcessor.getBitsMsb(this.aisByteBuf, 50, 10);
+                  const lonRaw = DspProcessor.getSignedBitsMsb(this.aisByteBuf, 61, 28);
+                  const latRaw = DspProcessor.getSignedBitsMsb(this.aisByteBuf, 89, 27);
+                  const cogRaw = DspProcessor.getBitsMsb(this.aisByteBuf, 116, 12);
+                  const lat = latRaw / 600000;
+                  const lon = lonRaw / 600000;
+                  if (lat >= -85 && lat <= 85 && lon >= -180 && lon <= 180 && (lat !== 0 || lon !== 0)) {
+                    const vesselName = this.aisVesselNames.get(mmsiStr);
+                    this.trackerTargets.set(`ais-${mmsiStr}`, {
+                      id: `ais-${mmsiStr}`,
+                      label: vesselName ? `${vesselName} (${mmsiStr})` : `MMSI ${mmsiStr}`,
+                      kind: 'vessel',
+                      lat,
+                      lon,
+                      headingDeg: cogRaw < 3600 ? Math.round(cogRaw / 10) : 0,
+                      speedKnots: sogRaw < 1023 ? Number((sogRaw / 10).toFixed(1)) : undefined,
+                      rssiDb: Number(this.sMeterDbmSmooth.toFixed(1)),
+                      lastSeenMs: nowMs,
+                    });
+                  }
+                } else if (msgType === 5 && this.aisByteCount >= 30) {
+                  let name = '';
+                  for (let c = 0; c < 20; c++) {
+                    const code = DspProcessor.getBitsMsb(this.aisByteBuf, 112 + c * 6, 6);
+                    const ch = AIS_SIXBIT_CHARSET[code] ?? '@';
+                    if (ch !== '@') name += ch;
+                  }
+                  const clean = name.trim();
+                  if (clean) {
+                    this.aisVesselNames.set(mmsiStr, clean);
+                    const ex = this.trackerTargets.get(`ais-${mmsiStr}`);
+                    if (ex) {
+                      ex.label = `${clean} (${mmsiStr})`;
+                    }
+                  }
+                } else if (msgType === 24 && this.aisByteCount >= 22) {
+                  const partNo = DspProcessor.getBitsMsb(this.aisByteBuf, 38, 2);
+                  if (partNo === 0) {
+                    let name = '';
+                    for (let c = 0; c < 20; c++) {
+                      const code = DspProcessor.getBitsMsb(this.aisByteBuf, 40 + c * 6, 6);
+                      const ch = AIS_SIXBIT_CHARSET[code] ?? '@';
+                      if (ch !== '@') name += ch;
+                    }
+                    const clean = name.trim();
+                    if (clean) {
+                      this.aisVesselNames.set(mmsiStr, clean);
+                      const ex = this.trackerTargets.get(`ais-${mmsiStr}`);
+                      if (ex) {
+                        ex.label = `${clean} (${mmsiStr})`;
+                      }
+                    }
+                  }
+                }
+              }
             }
             this.aisFlagHits++;
             this.aisInFrame = true;
@@ -1673,23 +2453,25 @@ export class DspProcessor {
       }
     }
 
-    // C. Real NOAA APT 2400 Hz AM Subcarrier Demodulator
+    // C. Real NOAA APT 2400 Hz AM Subcarrier Demodulator + Full 256x480 Raster Capture
     if (params.noaaAptEnabled && audioCount > 0 && !squelched) {
       const ncoStep = (-2 * Math.PI * 2400) / Math.max(8000, audioRate);
       const lpAlpha = Math.min(0.55, (2 * Math.PI * 1600) / Math.max(8000, audioRate));
-      // Downsampled 256-px row at 2 lines/sec => 512 px/sec
       const pxStep = 512 / Math.max(8000, audioRate);
       let envAccum = 0;
       let envSamples = 0;
 
       for (let i = 0; i < audioCount; i++) {
-        const s = this.audioBuf[i];
+        const s = 0.5 * (this.audioBuf[i] + this.audioBufR[i]);
         this.aptCarrierPhase = (this.aptCarrierPhase + ncoStep) % (2 * Math.PI);
         const mI = s * Math.cos(this.aptCarrierPhase);
         const mQ = s * Math.sin(this.aptCarrierPhase);
         this.aptLpI += lpAlpha * (mI - this.aptLpI);
         this.aptLpQ += lpAlpha * (mQ - this.aptLpQ);
-        const env = Math.min(1, Math.sqrt(this.aptLpI * this.aptLpI + this.aptLpQ * this.aptLpQ) * 4.5);
+        const env = Math.min(
+          1,
+          Math.sqrt(this.aptLpI * this.aptLpI + this.aptLpQ * this.aptLpQ) * 4.5
+        );
         envAccum += env;
         envSamples++;
 
@@ -1702,6 +2484,10 @@ export class DspProcessor {
           this.aptScanline[this.aptPixelIdx] = Math.max(0, Math.min(255, pxVal));
           this.aptPixelIdx = (this.aptPixelIdx + 1) & 255;
           if (this.aptPixelIdx === 0) {
+            const rowOffset =
+              (this.aptTotalLinesWritten % DspProcessor.APT_IMAGE_HEIGHT) * 256;
+            this.aptImageHistory.set(this.aptScanline, rowOffset);
+            this.aptTotalLinesWritten++;
             this.aptLineCount++;
             this.aptSyncLocked = snrDb >= 5;
           }

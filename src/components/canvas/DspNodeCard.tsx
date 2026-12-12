@@ -15,6 +15,7 @@ import {
   GeoTrackerSnapshot,
   HardwareDiagnostics,
   RdsDecodedFrame,
+  ToneDecoderSnapshot,
 } from '../../types/dsp';
 import {
   DEFAULT_3D_CAMERA,
@@ -51,11 +52,17 @@ interface DspNodeCardProps {
   }>;
   rdsState: RdsDecodedFrame;
   trackerState: GeoTrackerSnapshot;
+  toneSnapshot: ToneDecoderSnapshot;
   dagIssues?: DagIssue[];
   inputWireCompatibility?: { active: boolean; valid: boolean; reason?: string };
   recordedBytes?: number;
+  wavBytes?: number;
+  aptImageLines?: number;
   onDownloadCu8?: () => void;
   onClearCu8?: () => void;
+  onDownloadWav?: () => void;
+  onClearWav?: () => void;
+  onDownloadAptPng?: () => void;
   onSelect: (id: string) => void;
   onDragStart: (e: React.MouseEvent, nodeId: string) => void;
   onUpdateParams: (nodeId: string, patch: Partial<DspNodeParams>) => void;
@@ -148,11 +155,17 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
   telemetryRef,
   rdsState,
   trackerState,
+  toneSnapshot,
   dagIssues = [],
   inputWireCompatibility,
   recordedBytes = 0,
+  wavBytes = 0,
+  aptImageLines = 0,
   onDownloadCu8,
   onClearCu8,
+  onDownloadWav,
+  onClearWav,
+  onDownloadAptPng,
   onSelect,
   onDragStart,
   onUpdateParams,
@@ -839,8 +852,20 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
                     : 'WebUSB Idle'}
                 </span>
               </div>
-              <div className="text-[#64748B] pt-1">IQ Output</div>
-              <div className="text-[12.5px] font-semibold text-[#0F172A] font-mono-tabular">
+              <div className="flex items-center gap-1 pt-0.5 flex-wrap">
+                {hardwareDiagnostics.directSamplingMode &&
+                  hardwareDiagnostics.directSamplingMode !== 'off' && (
+                    <span className="px-1 py-[0.5px] rounded bg-indigo-50 border border-indigo-200 text-indigo-700 text-[9px] font-semibold">
+                      HF {hardwareDiagnostics.directSamplingMode === 'q_branch' ? 'Q' : 'I'}
+                    </span>
+                  )}
+                {hardwareDiagnostics.biasTeeEnabled && (
+                  <span className="px-1 py-[0.5px] rounded bg-amber-50 border border-amber-200 text-amber-700 text-[9px] font-semibold">
+                    4.5V Bias-T
+                  </span>
+                )}
+              </div>
+              <div className="text-[12.5px] font-semibold text-[#0F172A] font-mono-tabular pt-0.5">
                 {freqMhzStr} MHz
               </div>
             </div>
@@ -981,7 +1006,16 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
 
       {node.kind === 'wbfm_demod' && (
         <div className="space-y-2 text-[11px] px-0.5" onMouseDown={(e) => e.stopPropagation()}>
-          <div className="flex items-center justify-end pr-0.5">
+          <div className="flex items-center justify-between pr-0.5">
+            <span
+              className={`px-1.5 py-[0.5px] rounded text-[9px] font-bold tracking-wide ${
+                toneSnapshot.stereoPilotLocked && stereo
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  : 'bg-slate-100 text-slate-500'
+              }`}
+            >
+              {stereo ? (toneSnapshot.stereoPilotLocked ? '19k STEREO' : 'PILOT?') : 'MONO'}
+            </span>
             <span className="text-[10.5px] font-medium text-[#475569]">Audio Baseband</span>
           </div>
           <div className="flex items-center justify-between">
@@ -1106,9 +1140,47 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
             />
             <Volume2 size={13} className="text-slate-500 shrink-0" />
           </div>
-          <div className="flex items-center justify-between text-[11px] px-0.5">
-            <span className="text-[#64748B]">Audio Sample Rate</span>
-            <span className="font-semibold text-[#0F172A] font-mono-tabular">48 kHz</span>
+          <div className="flex items-center gap-1 px-0.5 text-[10px]">
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateParams(node.id, {
+                  wavRecordingEnabled: !(node.params.wavRecordingEnabled ?? false),
+                })
+              }
+              className={`flex-1 py-1 px-2 rounded-[6px] border font-semibold cursor-pointer ${
+                node.params.wavRecordingEnabled
+                  ? 'bg-rose-50 border-rose-200 text-rose-700'
+                  : 'bg-[#EEF2FF] border-[#C7D2FE] text-[#3730A3]'
+              }`}
+            >
+              {node.params.wavRecordingEnabled ? '■ WAV Rec' : '● Rec .WAV'}
+            </button>
+            <button
+              type="button"
+              disabled={wavBytes === 0}
+              onClick={onDownloadWav}
+              title="Download 16-bit Stereo .wav"
+              className="p-1 rounded-[6px] border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 text-slate-700 cursor-pointer"
+            >
+              <Download size={11} />
+            </button>
+            {wavBytes > 0 && (
+              <button
+                type="button"
+                onClick={onClearWav}
+                title="Clear WAV buffer"
+                className="p-1 rounded-[6px] border border-slate-200 bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-600 cursor-pointer"
+              >
+                <Trash2 size={11} />
+              </button>
+            )}
+          </div>
+          <div className="flex items-center justify-between text-[10.5px] px-0.5">
+            <span className="text-[#64748B]">48 kHz Stereo</span>
+            <span className="font-semibold text-[#0F172A] font-mono-tabular">
+              {(wavBytes / (1024 * 1024)).toFixed(2)} MB
+            </span>
           </div>
         </div>
       )}
@@ -1530,7 +1602,7 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
       )}
 
       {node.kind === 'noaa_apt_decoder' && (
-        <div className="space-y-1.5 text-[10.5px] px-0.5">
+        <div className="space-y-1.5 text-[10.5px] px-0.5" onMouseDown={(e) => e.stopPropagation()}>
           <div className="relative rounded-[7px] overflow-hidden border border-slate-800/80 bg-[#0F172A]">
             <canvas ref={aptCanvasRef} width={206} height={64} className="w-full h-[64px] block" />
             {(!hardwareConnected || !isPlaying) && (
@@ -1539,11 +1611,22 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
               </span>
             )}
           </div>
-          <div className="flex items-center justify-between text-[#475569]">
+          <div className="flex items-center justify-between gap-1.5 text-[#475569]">
             <span>{node.params.aptChannelMode ?? 'APT_AB'}</span>
-            <span className="font-mono-tabular font-semibold text-[#0F172A]">
-              {trackerState.aptSyncLocked ? 'SYNC' : 'SCAN'} · {trackerState.aptLineCount}L
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="font-mono-tabular font-semibold text-[#0F172A]">
+                {trackerState.aptSyncLocked ? 'SYNC' : 'SCAN'} · {trackerState.aptLineCount}L
+              </span>
+              <button
+                type="button"
+                disabled={aptImageLines === 0}
+                onClick={onDownloadAptPng}
+                title="Download NOAA APT PNG image"
+                className="p-1 rounded border border-slate-200 bg-white hover:bg-indigo-50 disabled:opacity-35 text-indigo-700 cursor-pointer"
+              >
+                <Download size={10} />
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1613,7 +1696,7 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
                   : node.kind === 'resampler_farrow'
                   ? `${(node.params.resampleRatio ?? 1).toFixed(2)}x`
                   : node.kind === 'pfb_channelizer'
-                  ? `${node.params.pfbChannels ?? 8} channels`
+                  ? `${node.params.pfbChannels ?? 8}ch · Ch${node.params.pfbSelectedChannel ?? 4}`
                   : node.kind === 'fft_ifft'
                   ? `${node.params.fftSize ?? 2048}-pt`
                   : node.kind === 'zoom_fft'
@@ -1642,9 +1725,15 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
                   ? `${node.params.lfsrPoly ?? 'G3RUH'}`
                   : node.kind === 'spectrum_averaging'
                   ? `${node.params.avgFrames ?? 8} avg`
+                  : node.kind === 'ctcss_dcs_decoder'
+                  ? toneSnapshot.ctcssHz
+                    ? `${toneSnapshot.ctcssHz.toFixed(1)} Hz`
+                    : 'Scan'
+                  : node.kind === 'dtmf_decoder'
+                  ? toneSnapshot.dtmfDigits || 'Ready'
                   : node.kind === 's_meter'
                   ? hardwareConnected && isPlaying
-                    ? 'RSSI Live'
+                    ? `${toneSnapshot.sMeterLabel}`
                     : 'Standby'
                   : 'DSP Stage'}
               </span>

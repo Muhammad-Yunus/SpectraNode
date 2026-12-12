@@ -70,6 +70,34 @@ export interface NodePort {
   acceptsTypes?: PortSignalType[];
 }
 
+export type RtlDirectSamplingMode = 'off' | 'i_branch' | 'q_branch';
+
+export interface FrequencyBookmark {
+  id: string;
+  label: string;
+  freqHz: number;
+  modulation: 'WBFM' | 'NFM' | 'AM' | 'SAM' | 'SSB';
+  bandwidthHz: number;
+  notes?: string;
+}
+
+export interface ScannerHit {
+  freqHz: number;
+  peakDbm: number;
+  snrDb: number;
+  timestamp: number;
+}
+
+export interface ToneDecoderSnapshot {
+  ctcssHz: number | null;
+  dtmfDigits: string;
+  dtmfActiveDigit: string | null;
+  sMeterDbm: number;
+  sMeterLabel: string;
+  stereoPilotLocked: boolean;
+  pfbChannelDbm: number[];
+}
+
 export interface DspNodeParams {
   // Common bypass / enable
   bypassed?: boolean;
@@ -78,6 +106,8 @@ export interface DspNodeParams {
   sampleRateHz?: number;
   rfGainDb?: number | 'auto';
   ppmCorrection?: number;
+  directSamplingMode?: RtlDirectSamplingMode;
+  biasTeeEnabled?: boolean;
   // DC Blocker & AGC
   agcLevel?: number; // 10..100
   agcMode?: 'fast' | 'medium' | 'slow';
@@ -93,6 +123,7 @@ export interface DspNodeParams {
   interpolationFactor?: 2 | 4 | 8;
   cicStages?: 1 | 2 | 3 | 4 | 5;
   pfbChannels?: 4 | 8 | 16;
+  pfbSelectedChannel?: number;
   fftSize?: 512 | 1024 | 2048 | 4096;
   zoomSpanKhz?: number;
   resampleRatio?: number;
@@ -135,9 +166,10 @@ export interface DspNodeParams {
   avgFrames?: number;
   sMeterHoldMs?: number;
   fftViewMode?: '2d' | '3d';
-  // Audio Sink
+  // Audio Sink & WAV recording
   volume?: number; // 0..100
   audioSampleRate?: number;
+  wavRecordingEnabled?: boolean;
   // Squelch
   thresholdDb?: number;
   squelchHysteresisDb?: number;
@@ -204,6 +236,8 @@ export interface HardwareDiagnostics {
   usbProductId?: number;
   endpointNumber?: number;
   ppmCorrection: number;
+  directSamplingMode?: RtlDirectSamplingMode;
+  biasTeeEnabled?: boolean;
   pllLocked?: boolean;
   adcSummary?: string;
   captureFileName?: string;
@@ -324,6 +358,7 @@ export interface DspProject {
   name: string;
   description: string;
   graph: DspGraphConfig;
+  bookmarks: FrequencyBookmark[];
   zoom: number;
   panX: number;
   panY: number;

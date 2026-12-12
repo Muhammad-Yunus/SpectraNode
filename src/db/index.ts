@@ -41,6 +41,7 @@ export function ensureDatabaseSchema(): void {
       name TEXT NOT NULL,
       description TEXT NOT NULL DEFAULT '',
       graph_json TEXT NOT NULL,
+      bookmarks_json TEXT NOT NULL DEFAULT '[]',
       zoom REAL NOT NULL DEFAULT 1,
       pan_x REAL NOT NULL DEFAULT 0,
       pan_y REAL NOT NULL DEFAULT 0,
@@ -54,6 +55,11 @@ export function ensureDatabaseSchema(): void {
     CREATE INDEX IF NOT EXISTS idx_projects_updated_at ON projects(updated_at DESC);
   `);
 
+  const cols = sqlite.prepare(`PRAGMA table_info(projects)`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === 'bookmarks_json')) {
+    sqlite.exec(`ALTER TABLE projects ADD COLUMN bookmarks_json TEXT NOT NULL DEFAULT '[]'`);
+  }
+
   const [{ total }] = db.select({ total: count() }).from(projects).all();
   if (total === 0) {
     const now = Date.now();
@@ -63,6 +69,7 @@ export function ensureDatabaseSchema(): void {
         name: 'WBFM 104.3 MHz Broadcast',
         description: 'Default RTL-SDR Blog V3 wideband FM stereo + 57 kHz RDS pipeline',
         graphJson: JSON.stringify(DEFAULT_GRAPH_CONFIG),
+        bookmarksJson: '[]',
         zoom: 1,
         panX: 0,
         panY: 0,

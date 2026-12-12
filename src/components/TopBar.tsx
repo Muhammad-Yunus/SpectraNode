@@ -139,7 +139,16 @@ export const TopBar: React.FC<TopBarProps> = ({
       {/* Center RF & Transport Controls */}
       <div className="flex items-center gap-1.5 shrink-0">
         {/* SDR# 7-Segment Green Per-Digit Frequency Display */}
-        <SdrSharpVfo centerFreqHz={centerFreqHz} onChangeFreqHz={onChangeFreqHz} />
+        <SdrSharpVfo
+          centerFreqHz={centerFreqHz}
+          minFreqHz={
+            hardwareDiagnostics.directSamplingMode &&
+            hardwareDiagnostics.directSamplingMode !== 'off'
+              ? 500_000
+              : 24_000_000
+          }
+          onChangeFreqHz={onChangeFreqHz}
+        />
 
         {/* Sample Rate Dropdown */}
         <div className="relative" onClick={(e) => e.stopPropagation()}>

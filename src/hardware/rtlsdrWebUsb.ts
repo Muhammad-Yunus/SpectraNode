@@ -1,4 +1,4 @@
-import { HardwareDiagnostics } from '../types/dsp';
+import { HardwareDiagnostics, RtlDirectSamplingMode } from '../types/dsp';
 
 /**
  * Production-Grade Native Browser WebUSB Driver for Realtek RTL2832U + Rafael Micro R820T/R820T2/R828D
@@ -6,6 +6,7 @@ import { HardwareDiagnostics } from '../types/dsp';
  * - Serialized USB control queue (prevents concurrent I2C repeater races)
  * - Auto-probing for R820T/R820T2 (0x34 @ 28.8 MHz) and R828D / RTL-SDR Blog V4 (0x74)
  * - Correct RTL2832U Low-IF single-ADC configuration (Zero-IF OFF 0xb1=0x1a, I-ADC only 0x08=0x4d, spectrum inversion 0x15=0x01)
+ * - Direct Sampling (I-ADC / Q-ADC for 500 kHz - 28.8 MHz HF) & Bias-T GPIO 0 control
  * - Exact 20-byte RTL2832U 8-bit + 12-bit packed FIR channel coefficients
  * - Exact librtlsdr r82xx_set_tv_standard + r82xx_sysfreq_sel + r82xx_calibrate + r82xx_set_bandwidth
  * - Exact r82xx_set_mux (XTAL_HIGH_CAP_0P) + r82xx_set_pll (with vco_fine_tune & 8 kHz autotune)
@@ -34,6 +35,9 @@ const USB_EPA_MAXPKT = 0x2158;
 
 // SYS registers
 const SYS_DEMOD_CTL = 0x3000;
+const SYS_GPO = 0x3001;
+const SYS_GPOE = 0x3003;
+const SYS_GPD = 0x3004;
 const SYS_DEMOD_CTL_1 = 0x300b;
 
 // R820T / R828D constants
@@ -140,6 +144,8 @@ export class RtlSdrWebUsbDriver {
   private currentIfFreq = R82XX_DEFAULT_IF_FREQ;
   private currentGainDb: number | 'auto' = 'auto';
   private ppmCorrection = 0;
+  private directSamplingMode: RtlDirectSamplingMode = 'off';
+  private biasTeeEnabled = false;
 
   constructor() {
     if (
@@ -217,6 +223,8 @@ export class RtlSdrWebUsbDriver {
         usbProductId: this.device.productId,
         endpointNumber: this.bulkInEndpoint,
         ppmCorrection: this.ppmCorrection,
+        directSamplingMode: this.directSamplingMode,
+        biasTeeEnabled: this.biasTeeEnabled,
         pllLocked: this.pllLocked,
         adcSummary: this.adcSummary,
       };
@@ -229,6 +237,8 @@ export class RtlSdrWebUsbDriver {
       deviceName: 'No RTL-SDR Dongle Connected',
       tunerChip: 'Default: RTL-SDR Blog V3 (RTL2832U + R820T2)',
       ppmCorrection: this.ppmCorrection,
+      directSamplingMode: this.directSamplingMode,
+      biasTeeEnabled: this.biasTeeEnabled,
       errorTitle: error?.title,
       errorDetail: error?.detail,
       errorTip: error?.tip,
@@ -314,6 +324,8 @@ export class RtlSdrWebUsbDriver {
 
         await this.initBaseband();
         await this.probeAndInitTuner();
+        await this.applyDirectSamplingInternal(this.directSamplingMode);
+        await this.applyBiasTeeInternal(this.biasTeeEnabled);
         await this.setSampleRateInternal(sampleRateHz);
         await this.setCenterFreqInternal(centerFreqHz);
         await this.setGainInternal(gainDb);
@@ -474,6 +486,63 @@ export class RtlSdrWebUsbDriver {
       data[1] = val & 0xff;
     }
     await this.controlOut(addr, block | 0x10, data);
+  }
+
+  private async readReg(block: number, addr: number, len: number): Promise<number> {
+    const data = await this.controlIn(addr, block, len);
+    if (data.length === 0) return 0;
+    if (len === 1 || data.length === 1) return data[0];
+    return (data[0] << 8) | data[1];
+  }
+
+  private async applyDirectSamplingInternal(mode: RtlDirectSamplingMode): Promise<void> {
+    this.directSamplingMode = mode;
+    if (!this.isOpen()) return;
+
+    if (mode === 'off') {
+      // Restore R820T/R820T2 Low-IF single-ADC quadrature pipeline
+      await this.demodWriteReg(1, 0xb1, 0x1a, 1);
+      await this.demodWriteReg(0, 0x08, 0x4d, 1);
+      await this.setIfFreq(R82XX_DEFAULT_IF_FREQ);
+      await this.demodWriteReg(1, 0x15, 0x01, 1);
+      await this.applyTunerBandwidthInternal(this.currentSampleRate);
+      return;
+    }
+
+    // Direct Sampling I-Branch or Q-Branch (RTL-SDR Blog V3 HF 0.5-28.8 MHz)
+    await this.demodWriteReg(1, 0xb1, 0x1a, 1);
+    await this.demodWriteReg(0, 0x08, mode === 'q_branch' ? 0xcd : 0x4d, 1);
+    await this.demodWriteReg(1, 0x15, 0x00, 1);
+  }
+
+  private async applyBiasTeeInternal(enabled: boolean): Promise<void> {
+    this.biasTeeEnabled = enabled;
+    if (!this.isOpen()) return;
+    const gpioMask = 0x01; // GPIO 0 controls RTL-SDR Blog V3 4.5V Bias-T
+    const curGpd = await this.readReg(BLOCK_SYS, SYS_GPD, 1);
+    await this.writeReg(BLOCK_SYS, SYS_GPD, curGpd & ~gpioMask, 1);
+    const curGpoe = await this.readReg(BLOCK_SYS, SYS_GPOE, 1);
+    await this.writeReg(BLOCK_SYS, SYS_GPOE, curGpoe | gpioMask, 1);
+    const curGpo = await this.readReg(BLOCK_SYS, SYS_GPO, 1);
+    await this.writeReg(BLOCK_SYS, SYS_GPO, enabled ? curGpo | gpioMask : curGpo & ~gpioMask, 1);
+  }
+
+  async setDirectSampling(mode: RtlDirectSamplingMode): Promise<void> {
+    this.directSamplingMode = mode;
+    return this.enqueueControl(async () => {
+      if (!this.isOpen()) return;
+      await this.applyDirectSamplingInternal(mode);
+      await this.setCenterFreqInternal(this.currentCenterFreq);
+      await this.resetBuffer();
+    });
+  }
+
+  async setBiasTee(enabled: boolean): Promise<void> {
+    this.biasTeeEnabled = enabled;
+    return this.enqueueControl(async () => {
+      if (!this.isOpen()) return;
+      await this.applyBiasTeeInternal(enabled);
+    });
   }
 
   private async demodWriteReg(page: number, addr: number, val: number, len: number): Promise<void> {
@@ -958,6 +1027,15 @@ export class RtlSdrWebUsbDriver {
   private async setCenterFreqInternal(freqHz: number): Promise<void> {
     this.currentCenterFreq = freqHz;
     if (!this.isOpen()) return;
+
+    if (this.directSamplingMode !== 'off') {
+      // Program RTL2832U internal DDC for Direct Sampling HF (500 kHz .. 28.8 MHz)
+      const wrapped = ((freqHz % RTL_XTAL_FREQ) + RTL_XTAL_FREQ) % RTL_XTAL_FREQ;
+      const ddcFreq = wrapped > RTL_XTAL_FREQ / 2 ? RTL_XTAL_FREQ - wrapped : wrapped;
+      await this.setIfFreq(-ddcFreq);
+      this.pllLocked = true;
+      return;
+    }
 
     const loFreq = freqHz + this.currentIfFreq;
     await this.setI2cRepeater(true);

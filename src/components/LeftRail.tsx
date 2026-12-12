@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Activity,
+  Bookmark,
   Check,
   Copy,
   Cpu,
@@ -8,8 +9,10 @@ import {
   Library,
   Pencil,
   Plus,
+  Radar,
   RotateCcw,
   Search,
+  Square,
   Trash2,
   X,
 } from 'lucide-react';
@@ -23,9 +26,11 @@ import { NODE_GROUP_THEME, renderDspNodeIcon } from './nodeVisuals';
 import {
   DspNode,
   DspProject,
+  FrequencyBookmark,
   HardwareDiagnostics,
   PresetConfig,
   ProjectTemplateId,
+  ScannerHit,
 } from '../types/dsp';
 
 export type RailTab =
@@ -33,6 +38,7 @@ export type RailTab =
   | 'library'
   | 'hardware'
   | 'presets'
+  | 'scanner'
   | null;
 
 interface LeftRailProps {
@@ -41,6 +47,17 @@ interface LeftRailProps {
   projects: DspProject[];
   activeProjectId: string | null;
   projectSyncState: 'synced' | 'saving' | 'error';
+  centerFreqHz: number;
+  bandwidthHz: number;
+  bookmarks: FrequencyBookmark[];
+  scannerActive: boolean;
+  scannerProgressPct: number;
+  scannerCurrentHz: number;
+  scannerStartMhz: number;
+  scannerStopMhz: number;
+  scannerStepKhz: number;
+  scannerSquelchDbm: number;
+  scannerHits: ScannerHit[];
   onToggleTab: (tab: RailTab) => void;
   onSpawnNode: (node: DspNode) => void;
   onOpenHardwareModal: () => void;
@@ -51,11 +68,24 @@ interface LeftRailProps {
   onDuplicateProject: (projectId: string) => Promise<void>;
   onDeleteProject: (projectId: string) => Promise<void>;
   onSelectPreset: (preset: PresetConfig) => void;
+  onAddBookmark: (label: string, notes?: string) => void;
+  onSelectBookmark: (bookmark: FrequencyBookmark) => void;
+  onDeleteBookmark: (bookmarkId: string) => void;
+  onUpdateScannerConfig: (patch: {
+    startMhz?: number;
+    stopMhz?: number;
+    stepKhz?: number;
+    squelchDbm?: number;
+  }) => void;
+  onStartScanner: () => void;
+  onStopScanner: () => void;
+  onTuneFreqHz: (hz: number) => void;
 }
 
 const RAIL_ITEMS: Array<{ id: Exclude<RailTab, null>; label: string; icon: React.ReactNode }> = [
   { id: 'workspace', label: 'Workspace', icon: <FolderKanban size={18} strokeWidth={1.75} /> },
   { id: 'library', label: 'Node Library', icon: <Library size={18} strokeWidth={1.75} /> },
+  { id: 'scanner', label: 'Scanner', icon: <Radar size={18} strokeWidth={1.75} /> },
   { id: 'hardware', label: 'Hardware', icon: <Cpu size={18} strokeWidth={1.75} /> },
   { id: 'presets', label: 'Presets', icon: <Activity size={18} strokeWidth={1.75} /> },
 ];
@@ -76,6 +106,17 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   projects,
   activeProjectId,
   projectSyncState,
+  centerFreqHz,
+  bandwidthHz,
+  bookmarks,
+  scannerActive,
+  scannerProgressPct,
+  scannerCurrentHz,
+  scannerStartMhz,
+  scannerStopMhz,
+  scannerStepKhz,
+  scannerSquelchDbm,
+  scannerHits,
   onToggleTab,
   onSpawnNode,
   onOpenHardwareModal,
@@ -86,6 +127,13 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onDuplicateProject,
   onDeleteProject,
   onSelectPreset,
+  onAddBookmark,
+  onSelectBookmark,
+  onDeleteBookmark,
+  onUpdateScannerConfig,
+  onStartScanner,
+  onStopScanner,
+  onTuneFreqHz,
 }) => {
   const [newProjectName, setNewProjectName] = useState('');
   const [newTemplate, setNewTemplate] = useState<ProjectTemplateId>('wbfm_rds');
@@ -94,6 +142,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   const [editingName, setEditingName] = useState('');
   const [libSearch, setLibSearch] = useState('');
   const [libGroup, setLibGroup] = useState<NodeLibraryGroup>('all');
+  const [bookmarkLabel, setBookmarkLabel] = useState('');
 
   const filteredLibrary = useMemo(() => {
     const q = libSearch.trim().toLowerCase();
@@ -482,6 +531,225 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                 <RotateCcw size={12} />
                 <span>Reset Active Pipeline to Default</span>
               </button>
+            </div>
+          )}
+
+          {activeTab === 'scanner' && (
+            <div className="space-y-3.5 text-[12px]">
+              {/* Auto RF Frequency Scanner */}
+              <div className="p-2.5 rounded-[10px] bg-slate-50 border border-slate-200 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11.5px] font-bold text-slate-800 flex items-center gap-1.5">
+                    <Radar size={13} className="text-indigo-600" />
+                    Auto RF Frequency Scanner
+                  </span>
+                  <span
+                    className={`px-1.5 py-[1px] rounded text-[9.5px] font-semibold ${
+                      scannerActive
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : 'bg-slate-200 text-slate-600'
+                    }`}
+                  >
+                    {scannerActive ? 'Scanning' : 'Idle'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                  <label className="space-y-0.5">
+                    <span className="text-slate-500">Start (MHz)</span>
+                    <input
+                      type="number"
+                      step={0.1}
+                      value={scannerStartMhz}
+                      disabled={scannerActive}
+                      onChange={(e) =>
+                        onUpdateScannerConfig({ startMhz: Number(e.target.value) || 88 })
+                      }
+                      className="w-full h-7 px-2 rounded border border-slate-200 bg-white font-mono-tabular text-slate-900 disabled:opacity-60"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-slate-500">Stop (MHz)</span>
+                    <input
+                      type="number"
+                      step={0.1}
+                      value={scannerStopMhz}
+                      disabled={scannerActive}
+                      onChange={(e) =>
+                        onUpdateScannerConfig({ stopMhz: Number(e.target.value) || 108 })
+                      }
+                      className="w-full h-7 px-2 rounded border border-slate-200 bg-white font-mono-tabular text-slate-900 disabled:opacity-60"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-slate-500">Step (kHz)</span>
+                    <input
+                      type="number"
+                      step={25}
+                      min={12.5}
+                      max={2000}
+                      value={scannerStepKhz}
+                      disabled={scannerActive}
+                      onChange={(e) =>
+                        onUpdateScannerConfig({ stepKhz: Number(e.target.value) || 200 })
+                      }
+                      className="w-full h-7 px-2 rounded border border-slate-200 bg-white font-mono-tabular text-slate-900 disabled:opacity-60"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-slate-500">Gate (dBm)</span>
+                    <input
+                      type="number"
+                      step={2}
+                      min={-95}
+                      max={-10}
+                      value={scannerSquelchDbm}
+                      onChange={(e) =>
+                        onUpdateScannerConfig({ squelchDbm: Number(e.target.value) || -48 })
+                      }
+                      className="w-full h-7 px-2 rounded border border-slate-200 bg-white font-mono-tabular text-slate-900"
+                    />
+                  </label>
+                </div>
+
+                {scannerActive && (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10.5px] font-mono-tabular text-slate-600">
+                      <span>{(scannerCurrentHz / 1e6).toFixed(3)} MHz</span>
+                      <span>{Math.round(scannerProgressPct)}%</span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                      <div
+                        className="h-full bg-indigo-600 transition-all duration-150"
+                        style={{ width: `${Math.min(100, Math.max(0, scannerProgressPct))}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={scannerActive ? onStopScanner : onStartScanner}
+                  className={`w-full py-1.5 px-3 rounded-[8px] font-semibold text-[11.5px] flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    scannerActive
+                      ? 'bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100'
+                      : 'bg-[#2563EB] hover:bg-blue-700 text-white'
+                  }`}
+                >
+                  {scannerActive ? <Square size={12} /> : <Radar size={13} />}
+                  <span>
+                    {scannerActive
+                      ? 'Stop Frequency Sweep'
+                      : hardwareDiagnostics.connected
+                      ? 'Start Live RF Sweep'
+                      : 'Connect Hardware to Scan'}
+                  </span>
+                </button>
+
+                {scannerHits.length > 0 && (
+                  <div className="space-y-1 pt-1 max-h-[145px] overflow-y-auto dsp-scroll">
+                    <div className="text-[10px] font-semibold text-slate-500">
+                      Detected Peaks ({scannerHits.length}) · Click to tune
+                    </div>
+                    {scannerHits.map((hit) => (
+                      <button
+                        key={`${hit.freqHz}-${hit.timestamp}`}
+                        type="button"
+                        onClick={() => onTuneFreqHz(hit.freqHz)}
+                        className="w-full flex items-center justify-between px-2 py-1 rounded-[6px] bg-white border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/40 font-mono-tabular text-[10.5px] cursor-pointer"
+                      >
+                        <span className="font-semibold text-slate-900">
+                          {(hit.freqHz / 1e6).toFixed(3)} MHz
+                        </span>
+                        <span className="text-emerald-700">
+                          {hit.peakDbm.toFixed(1)} dBm · SNR {hit.snrDb.toFixed(1)} dB
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Project Frequency Bookmarks */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11.5px] font-bold text-slate-800 flex items-center gap-1.5">
+                    <Bookmark size={13} className="text-amber-500" />
+                    Frequency Bookmarks ({bookmarks.length})
+                  </span>
+                  <span className="text-[10px] text-slate-400 font-mono-tabular">
+                    {(bandwidthHz / 1000).toFixed(0)}k BW
+                  </span>
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const lbl =
+                      bookmarkLabel.trim() || `${(centerFreqHz / 1e6).toFixed(3)} MHz`;
+                    onAddBookmark(lbl);
+                    setBookmarkLabel('');
+                  }}
+                  className="flex items-center gap-1.5"
+                >
+                  <input
+                    type="text"
+                    value={bookmarkLabel}
+                    maxLength={48}
+                    onChange={(e) => setBookmarkLabel(e.target.value)}
+                    placeholder={`Bookmark ${(centerFreqHz / 1e6).toFixed(3)} MHz...`}
+                    className="flex-1 min-w-0 h-[30px] px-2 rounded-[7px] border border-slate-200 bg-slate-50 text-[11px] text-slate-900 focus:bg-white focus:border-amber-400 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    className="h-[30px] px-2.5 rounded-[7px] bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    <Plus size={12} />
+                    <span>Save</span>
+                  </button>
+                </form>
+
+                {bookmarks.length > 0 ? (
+                  <div className="space-y-1.5 max-h-[210px] overflow-y-auto dsp-scroll">
+                    {bookmarks.map((bm) => (
+                      <div
+                        key={bm.id}
+                        className="flex items-center justify-between gap-1.5 p-2 rounded-[8px] border border-slate-200 bg-white hover:border-amber-300 transition-colors"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onSelectBookmark(bm)}
+                          className="flex-1 min-w-0 text-left cursor-pointer"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[11.5px] font-semibold text-slate-900 truncate">
+                              {bm.label}
+                            </span>
+                            <span className="px-1.5 py-[0.5px] rounded bg-amber-50 text-amber-700 border border-amber-200 text-[9px] font-bold shrink-0">
+                              {bm.modulation}
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-slate-500 font-mono-tabular mt-0.5">
+                            {(bm.freqHz / 1e6).toFixed(3)} MHz · {(bm.bandwidthHz / 1000).toFixed(0)} kHz BW
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteBookmark(bm.id)}
+                          title="Delete bookmark"
+                          className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="py-4 px-2 text-center text-[11px] text-slate-400 rounded-[8px] border border-dashed border-slate-200">
+                    No bookmarks yet. Tune to a station and save it to this project.
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
