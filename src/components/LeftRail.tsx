@@ -10,7 +10,6 @@ import {
   Plus,
   RotateCcw,
   Search,
-  Settings,
   Trash2,
   X,
 } from 'lucide-react';
@@ -33,14 +32,11 @@ export type RailTab =
   | 'library'
   | 'hardware'
   | 'presets'
-  | 'settings'
   | null;
 
 interface LeftRailProps {
   activeTab: RailTab;
   hardwareDiagnostics: HardwareDiagnostics;
-  fftSmoothing: number;
-  waterfallPalette: 'viridis' | 'plasma';
   projects: DspProject[];
   activeProjectId: string | null;
   projectSyncState: 'synced' | 'saving' | 'error';
@@ -54,8 +50,6 @@ interface LeftRailProps {
   onDuplicateProject: (projectId: string) => Promise<void>;
   onDeleteProject: (projectId: string) => Promise<void>;
   onSelectPreset: (preset: PresetConfig) => void;
-  onChangeFftSmoothing: (val: number) => void;
-  onChangeWaterfallPalette: (pal: 'viridis' | 'plasma') => void;
 }
 
 const RAIL_ITEMS: Array<{ id: Exclude<RailTab, null>; label: string; icon: React.ReactNode }> = [
@@ -63,7 +57,6 @@ const RAIL_ITEMS: Array<{ id: Exclude<RailTab, null>; label: string; icon: React
   { id: 'library', label: 'Node Library', icon: <Library size={18} strokeWidth={1.75} /> },
   { id: 'hardware', label: 'Hardware', icon: <Cpu size={18} strokeWidth={1.75} /> },
   { id: 'presets', label: 'Presets', icon: <Activity size={18} strokeWidth={1.75} /> },
-  { id: 'settings', label: 'Settings', icon: <Settings size={18} strokeWidth={1.75} /> },
 ];
 
 const PROJECT_TEMPLATES: Array<{ id: ProjectTemplateId; label: string; sub: string }> = [
@@ -76,8 +69,6 @@ const PROJECT_TEMPLATES: Array<{ id: ProjectTemplateId; label: string; sub: stri
 export const LeftRail: React.FC<LeftRailProps> = ({
   activeTab,
   hardwareDiagnostics,
-  fftSmoothing,
-  waterfallPalette,
   projects,
   activeProjectId,
   projectSyncState,
@@ -91,8 +82,6 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onDuplicateProject,
   onDeleteProject,
   onSelectPreset,
-  onChangeFftSmoothing,
-  onChangeWaterfallPalette,
 }) => {
   const [newProjectName, setNewProjectName] = useState('');
   const [newTemplate, setNewTemplate] = useState<ProjectTemplateId>('wbfm_rds');
@@ -490,46 +479,6 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                   </button>
                 );
               })}
-            </div>
-          )}
-
-          {activeTab === 'settings' && (
-            <div className="space-y-3 text-[12px]">
-              <div>
-                <div className="flex justify-between text-[11px] mb-1">
-                  <span className="text-slate-600">FFT EMA Smoothing</span>
-                  <span className="font-mono-tabular font-semibold">
-                    {Math.round(fftSmoothing * 100)}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={85}
-                  value={Math.round(fftSmoothing * 100)}
-                  onChange={(e) => onChangeFftSmoothing(Number(e.target.value) / 100)}
-                  className="w-full dsp-slider-indigo"
-                />
-              </div>
-              <div>
-                <div className="text-[11px] text-slate-600 mb-1.5">Waterfall Colormap</div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {(['viridis', 'plasma'] as const).map((pal) => (
-                    <button
-                      key={pal}
-                      type="button"
-                      onClick={() => onChangeWaterfallPalette(pal)}
-                      className={`py-1.5 rounded-[7px] border text-[11.5px] font-medium capitalize ${
-                        waterfallPalette === pal
-                          ? 'bg-indigo-50 border-indigo-300 text-indigo-700 font-semibold'
-                          : 'bg-white border-slate-200 text-slate-600'
-                      }`}
-                    >
-                      {pal}
-                    </button>
-                  ))}
-                </div>
-              </div>
             </div>
           )}
         </div>

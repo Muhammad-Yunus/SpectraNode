@@ -1157,7 +1157,10 @@ export default function App() {
     setHardwareDiagnostics((prev) => ({ ...prev, ppmCorrection: ppm }));
   };
 
-  const handlePlay = () => {
+  const playResyncLockRef = useRef(false);
+
+  const handlePlay = async () => {
+    if (playResyncLockRef.current) return;
     if (!hardwareDiagnostics.connected) {
       setHardwareModalOpen(true);
       return;
@@ -1167,9 +1170,37 @@ export default function App() {
       setHardwareModalOpen(true);
       return;
     }
-    dspRef.current?.resetTransientState();
-    setIsPlaying(true);
+
+    // Unlock Web Audio synchronously inside user gesture before async USB control transfers
     void dspRef.current?.audioSink.ensureStarted();
+    dspRef.current?.resetTransientState();
+
+    if (hardwareDiagnostics.state === 'connected' && usbDriverRef.current?.isOpen()) {
+      playResyncLockRef.current = true;
+      try {
+        await usbDriverRef.current.resync(
+          graph.centerFreqHz,
+          graph.sampleRateHz,
+          graph.rfGainDb,
+          false
+        );
+        if (usbDriverRef.current.isOpen()) {
+          setHardwareDiagnostics(usbDriverRef.current.getDiagnostics('connected'));
+        }
+      } catch {
+        // Let WebUSB error handler or state check surface diagnostics if device dropped
+      } finally {
+        playResyncLockRef.current = false;
+      }
+
+      if (!usbDriverRef.current?.isOpen()) {
+        setHardwareDiagnostics(usbDriverRef.current!.getDiagnostics('disconnected'));
+        setHardwareModalOpen(true);
+        return;
+      }
+    }
+
+    setIsPlaying(true);
   };
 
   const handleReSyncHardware = () => {
@@ -1229,8 +1260,7 @@ export default function App() {
         onChangeFreqHz={handleChangeFreqHz}
         onChangeSampleRate={handleChangeSampleRate}
         onChangeGain={handleChangeGain}
-        onSelectPreset={handleSelectPreset}
-        onPlay={handlePlay}
+        onPlay={() => void handlePlay()}
         onPause={() => setIsPlaying(false)}
         onSearchChange={setSearchQuery}
         onOpenHardwareModal={() => setHardwareModalOpen(true)}
@@ -1249,8 +1279,6 @@ export default function App() {
         <LeftRail
           activeTab={activeRailTab}
           hardwareDiagnostics={hardwareDiagnostics}
-          fftSmoothing={fftSmoothing}
-          waterfallPalette={waterfallPalette}
           projects={projectsList}
           activeProjectId={activeProjectId}
           projectSyncState={projectSyncState}
@@ -1268,8 +1296,6 @@ export default function App() {
           onDuplicateProject={handleDuplicateProject}
           onDeleteProject={handleDeleteProject}
           onSelectPreset={handleSelectPreset}
-          onChangeFftSmoothing={setFftSmoothing}
-          onChangeWaterfallPalette={setWaterfallPalette}
         />
 
         <NodeGraphCanvas
@@ -1352,6 +1378,8 @@ export default function App() {
           handleChangeFreqHz(hz);
           handleChangeOffset(0);
         }}
+        onChangeFftSmoothing={setFftSmoothing}
+        onChangeWaterfallPalette={setWaterfallPalette}
       />
 
       <HardwareModal

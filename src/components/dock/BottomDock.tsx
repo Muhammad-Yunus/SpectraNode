@@ -7,6 +7,7 @@ import {
   ListFilter,
   Maximize2,
   RefreshCw,
+  SlidersHorizontal,
   Usb,
   X,
 } from 'lucide-react';
@@ -28,6 +29,8 @@ interface BottomDockProps {
   onRefreshOverview: () => void;
   onOpenHardwareModal: () => void;
   onTuneFreqHz: (hz: number) => void;
+  onChangeFftSmoothing: (val: number) => void;
+  onChangeWaterfallPalette: (pal: 'viridis' | 'plasma') => void;
 }
 
 function mapColor(t: number, palette: 'viridis' | 'plasma'): [number, number, number] {
@@ -74,21 +77,31 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onRefreshOverview,
   onOpenHardwareModal,
   onTuneFreqHz,
+  onChangeFftSmoothing,
+  onChangeWaterfallPalette,
 }) => {
   const [showWaterfall, setShowWaterfall] = useState(true);
   const [showFftDbm, setShowFftDbm] = useState(true);
   const [spanMode, setSpanMode] = useState<'full' | '500k'>('full');
   const [dockVisible, setDockVisible] = useState(true);
   const [dockHeight, setDockHeight] = useState(196);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [hoverInfo, setHoverInfo] = useState<{ freqMhz: string; dbm: string } | null>(null);
 
   const fftCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const waterfallCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fftSizeRef = useRef<{ w: number; h: number; dpr: number }>({ w: 640, h: 120, dpr: 1 });
   const smoothedFftRef = useRef<Float32Array>(new Float32Array(2048).fill(-105));
   const dragResizeRef = useRef<{ startY: number; startHeight: number } | null>(null);
 
   const activeSpanHz = spanMode === 'full' ? sampleRateHz : Math.min(sampleRateHz, 500000);
   const isExpanded = dockHeight > 260;
+
+  useEffect(() => {
+    const closeSettings = () => setSettingsOpen(false);
+    window.addEventListener('click', closeSettings);
+    return () => window.removeEventListener('click', closeSettings);
+  }, []);
 
   useEffect(() => {
     const handleWindowMouseMove = (e: MouseEvent) => {
@@ -123,6 +136,72 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     setDockHeight((h) => (h > 260 ? 196 : targetExpanded));
   };
 
+  // Sync FFT & Waterfall canvas backing resolutions to exact layout pixel bounds (fixes stretch & blur)
+  useEffect(() => {
+    if (!dockVisible) return;
+
+    const syncFftSize = () => {
+      const canvas = fftCanvasRef.current;
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width < 10 || rect.height < 10) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const cssW = Math.round(rect.width);
+      const cssH = Math.round(rect.height);
+      const targetW = Math.round(cssW * dpr);
+      const targetH = Math.round(cssH * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      fftSizeRef.current = { w: cssW, h: cssH, dpr };
+    };
+
+    const syncWaterfallSize = () => {
+      const wf = waterfallCanvasRef.current;
+      if (!wf) return;
+      const rect = wf.getBoundingClientRect();
+      if (rect.width < 10 || rect.height < 10) return;
+      const targetW = Math.max(120, Math.round(rect.width));
+      const targetH = Math.max(40, Math.round(rect.height));
+      if (wf.width === targetW && wf.height === targetH) return;
+
+      let snapshot: HTMLCanvasElement | null = null;
+      if (wf.width > 0 && wf.height > 0) {
+        snapshot = document.createElement('canvas');
+        snapshot.width = wf.width;
+        snapshot.height = wf.height;
+        const sctx = snapshot.getContext('2d');
+        sctx?.drawImage(wf, 0, 0);
+      }
+
+      wf.width = targetW;
+      wf.height = targetH;
+      const wctx = wf.getContext('2d');
+      if (wctx) {
+        wctx.fillStyle = '#0F172A';
+        wctx.fillRect(0, 0, targetW, targetH);
+        if (snapshot) {
+          const copyH = Math.min(snapshot.height, targetH);
+          wctx.imageSmoothingEnabled = false;
+          wctx.drawImage(snapshot, 0, 0, snapshot.width, copyH, 0, 0, targetW, copyH);
+        }
+      }
+    };
+
+    syncFftSize();
+    syncWaterfallSize();
+
+    const ro = new ResizeObserver(() => {
+      syncFftSize();
+      syncWaterfallSize();
+    });
+    if (fftCanvasRef.current) ro.observe(fftCanvasRef.current);
+    if (waterfallCanvasRef.current) ro.observe(waterfallCanvasRef.current);
+
+    return () => ro.disconnect();
+  }, [dockVisible, showFftDbm, showWaterfall, dockHeight]);
+
   useEffect(() => {
     if (!dockVisible) return;
     let rafId = 0;
@@ -148,24 +227,39 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 
       const fftCanvas = fftCanvasRef.current;
       if (fftCanvas && showFftDbm) {
+        // Guard against any sudden layout shift before ResizeObserver tick
+        const rectW = Math.round(fftCanvas.clientWidth);
+        const rectH = Math.round(fftCanvas.clientHeight);
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        if (
+          rectW > 10 &&
+          rectH > 10 &&
+          (fftCanvas.width !== Math.round(rectW * dpr) ||
+            fftCanvas.height !== Math.round(rectH * dpr))
+        ) {
+          fftCanvas.width = Math.round(rectW * dpr);
+          fftCanvas.height = Math.round(rectH * dpr);
+          fftSizeRef.current = { w: rectW, h: rectH, dpr };
+        }
+
         const ctx = fftCanvas.getContext('2d');
         if (ctx) {
-          const w = fftCanvas.width;
-          const h = fftCanvas.height;
+          const { w, h, dpr: activeDpr } = fftSizeRef.current;
+          ctx.setTransform(activeDpr, 0, 0, activeDpr, 0, 0);
           ctx.fillStyle = '#0F172A';
           ctx.fillRect(0, 0, w, h);
 
           ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
           ctx.lineWidth = 1;
           for (let gy = 1; gy <= 3; gy++) {
-            const y = (h * gy) / 4;
+            const y = Math.round((h * gy) / 4) + 0.5;
             ctx.beginPath();
             ctx.moveTo(0, y);
             ctx.lineTo(w, y);
             ctx.stroke();
           }
           for (let gx = 1; gx <= 5; gx++) {
-            const x = (w * gx) / 6;
+            const x = Math.round((w * gx) / 6) + 0.5;
             ctx.beginPath();
             ctx.moveTo(x, 0);
             ctx.lineTo(x, h);
@@ -173,7 +267,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           }
 
           if (hardwareConnected) {
-            // Highlight active FIR demodulator passband
             const passCenterRatio = 0.5 + centerOffsetHz / activeSpanHz;
             const passWidthRatio = bandwidthHz / activeSpanHz;
             const passLeft = (passCenterRatio - passWidthRatio * 0.5) * w;
@@ -184,6 +277,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               ctx.fillRect(passLeft, 0, passWidth, h);
               ctx.save();
               ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+              ctx.lineWidth = 1;
               ctx.setLineDash([3, 3]);
               ctx.beginPath();
               ctx.moveTo(passCenter, 0);
@@ -193,9 +287,13 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             }
 
             ctx.beginPath();
-            for (let px = 0; px < w; px++) {
-              const b0 = startBin + Math.floor((px / w) * binCount);
-              const b1 = Math.min(endBin - 1, Math.max(b0, startBin + Math.floor(((px + 1) / w) * binCount) - 1));
+            const sampleCols = Math.max(1, Math.round(w));
+            for (let px = 0; px < sampleCols; px++) {
+              const b0 = startBin + Math.floor((px / sampleCols) * binCount);
+              const b1 = Math.min(
+                endBin - 1,
+                Math.max(b0, startBin + Math.floor(((px + 1) / sampleCols) * binCount) - 1)
+              );
               let db = smooth[b0];
               for (let b = b0 + 1; b <= b1; b++) {
                 if (smooth[b] > db) db = smooth[b];
@@ -227,24 +325,29 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         if (wctx) {
           const w = wfCanvas.width;
           const h = wfCanvas.height;
-          wctx.drawImage(wfCanvas, 0, 0, w, h - 1, 0, 1, w, h - 1);
-          const rowImg = wctx.createImageData(w, 1);
-          for (let px = 0; px < w; px++) {
-            const b0 = startBin + Math.floor((px / w) * binCount);
-            const b1 = Math.min(endBin - 1, Math.max(b0, startBin + Math.floor(((px + 1) / w) * binCount) - 1));
-            let db = smooth[b0];
-            for (let b = b0 + 1; b <= b1; b++) {
-              if (smooth[b] > db) db = smooth[b];
+          if (w > 0 && h > 1) {
+            wctx.drawImage(wfCanvas, 0, 0, w, h - 1, 0, 1, w, h - 1);
+            const rowImg = wctx.createImageData(w, 1);
+            for (let px = 0; px < w; px++) {
+              const b0 = startBin + Math.floor((px / w) * binCount);
+              const b1 = Math.min(
+                endBin - 1,
+                Math.max(b0, startBin + Math.floor(((px + 1) / w) * binCount) - 1)
+              );
+              let db = smooth[b0];
+              for (let b = b0 + 1; b <= b1; b++) {
+                if (smooth[b] > db) db = smooth[b];
+              }
+              const norm = (db + 95) / 72;
+              const [r, g, b] = mapColor(norm, waterfallPalette);
+              const idx = px * 4;
+              rowImg.data[idx] = r;
+              rowImg.data[idx + 1] = g;
+              rowImg.data[idx + 2] = b;
+              rowImg.data[idx + 3] = 255;
             }
-            const norm = (db + 95) / 72;
-            const [r, g, b] = mapColor(norm, waterfallPalette);
-            const idx = px * 4;
-            rowImg.data[idx] = r;
-            rowImg.data[idx + 1] = g;
-            rowImg.data[idx + 2] = b;
-            rowImg.data[idx + 3] = 255;
+            wctx.putImageData(rowImg, 0, 0);
           }
-          wctx.putImageData(rowImg, 0, 0);
         }
       }
 
@@ -313,9 +416,15 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     const rect = e.currentTarget.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const clickedHz = centerFreqHz - activeSpanHz / 2 + ratio * activeSpanHz;
-    const roundedHz = Math.max(24000000, Math.min(1766000000, Math.round(clickedHz / 10000) * 10000));
+    const roundedHz = Math.max(
+      24000000,
+      Math.min(1766000000, Math.round(clickedHz / 10000) * 10000)
+    );
     onTuneFreqHz(roundedHz);
   };
+
+  const smoothingPct = Math.round(fftSmoothing * 100);
+  const smoothingFillPct = Math.round((smoothingPct / 85) * 100);
 
   return (
     <section
@@ -333,7 +442,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       </div>
 
       {/* Left Dock Card: FFT Spectrum & Live Waterfall */}
-      <div className="col-span-6 bg-[#FFFFFF] rounded-[12px] border border-[#E2E8F0] shadow-[0_2px_10px_rgba(15,23,42,0.03)] px-3 py-2 flex flex-col min-h-0">
+      <div className="relative col-span-6 bg-[#FFFFFF] rounded-[12px] border border-[#E2E8F0] shadow-[0_2px_10px_rgba(15,23,42,0.03)] px-3 py-2 flex flex-col min-h-0">
         <div className="flex items-center justify-between pb-1.5 shrink-0 gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <AudioWaveform size={15} className="text-slate-600 shrink-0" />
@@ -377,6 +486,83 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               <AudioWaveform size={11} />
               <span>FFT dBm</span>
             </button>
+
+            {/* FFT & Waterfall Settings Popover Trigger */}
+            <div className="relative" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                onClick={() => setSettingsOpen((v) => !v)}
+                title="FFT EMA Smoothing & Waterfall Colormap Settings"
+                className={`h-[22px] px-2 rounded-[6px] border text-[10.5px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
+                  settingsOpen
+                    ? 'bg-indigo-50 border-indigo-300 text-indigo-700'
+                    : 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A] hover:bg-slate-100'
+                }`}
+              >
+                <SlidersHorizontal size={11} />
+                <span>Settings</span>
+              </button>
+
+              {settingsOpen && (
+                <div className="absolute right-0 bottom-[28px] w-[248px] bg-white rounded-[12px] border border-[#E2E8F0] shadow-[0_12px_32px_rgba(15,23,42,0.14)] p-3.5 z-50 space-y-3">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                    <span className="text-[12px] font-bold text-[#0F172A]">
+                      Spectrum & Waterfall Settings
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSettingsOpen(false)}
+                      className="p-0.5 rounded text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+
+                  <div>
+                    <div className="flex justify-between text-[11px] mb-1.5">
+                      <span className="text-slate-600 font-medium">FFT EMA Smoothing</span>
+                      <span className="font-mono-tabular font-semibold text-slate-900">
+                        {smoothingPct}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={85}
+                      value={smoothingPct}
+                      onChange={(e) => onChangeFftSmoothing(Number(e.target.value) / 100)}
+                      style={{
+                        background: `linear-gradient(to right, #6366F1 0%, #6366F1 ${smoothingFillPct}%, #E2E8F0 ${smoothingFillPct}%, #E2E8F0 100%)`,
+                      }}
+                      className="w-full dsp-slider-indigo"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="text-[11px] text-slate-600 font-medium mb-1.5">
+                      Waterfall Colormap
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(['viridis', 'plasma'] as const).map((pal) => (
+                        <button
+                          key={pal}
+                          type="button"
+                          onClick={() => onChangeWaterfallPalette(pal)}
+                          className={`py-1.5 rounded-[7px] border text-[11.5px] font-medium capitalize transition-colors cursor-pointer ${
+                            waterfallPalette === pal
+                              ? 'bg-indigo-50 border-indigo-300 text-indigo-700 font-semibold'
+                              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          {pal}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={handleToggleSlideUp}
@@ -426,11 +612,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 <span>-60</span>
                 <span>-100</span>
               </div>
-              <div className="relative flex-1 flex flex-col min-h-0">
+              <div className="relative flex-1 flex flex-col min-h-0 min-w-0">
                 <canvas
                   ref={fftCanvasRef}
-                  width={640}
-                  height={160}
                   onMouseMove={handleSpectrumHover}
                   onMouseLeave={() => setHoverInfo(null)}
                   onClick={handleSpectrumClick}
@@ -447,13 +631,11 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           )}
 
           {showWaterfall && (
-            <div className="flex flex-[2] min-h-[44px]">
+            <div className="flex flex-[2] min-h-[44px] min-w-0">
               <div className="w-[38px] shrink-0" />
               <canvas
                 ref={waterfallCanvasRef}
-                width={640}
-                height={120}
-                className="flex-1 h-full rounded-[4px] block"
+                className="flex-1 h-full w-full min-w-0 rounded-[4px] block"
               />
             </div>
           )}

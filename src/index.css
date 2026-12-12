@@ -41,6 +41,7 @@ input[type='range'].dsp-slider-green {
   appearance: none;
   height: 5px;
   border-radius: 9999px;
+  background: #E2E8F0;
   outline: none;
   cursor: pointer;
 }
@@ -60,8 +61,9 @@ input[type='range'].dsp-slider-green::-webkit-slider-thumb {
 input[type='range'].dsp-slider-indigo {
   -webkit-appearance: none;
   appearance: none;
-  height: 4px;
+  height: 5px;
   border-radius: 9999px;
+  background: #E2E8F0;
   outline: none;
   cursor: pointer;
 }
@@ -69,12 +71,22 @@ input[type='range'].dsp-slider-indigo {
 input[type='range'].dsp-slider-indigo::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 12px;
-  height: 12px;
+  width: 13px;
+  height: 13px;
   border-radius: 9999px;
   background: #FFFFFF;
-  border: 1.5px solid #94A3B8;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.16);
+  border: 1.5px solid #6366F1;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.18);
+  cursor: pointer;
+}
+
+input[type='range'].dsp-slider-indigo::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background: #FFFFFF;
+  border: 1.5px solid #6366F1;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.18);
   cursor: pointer;
 }
 

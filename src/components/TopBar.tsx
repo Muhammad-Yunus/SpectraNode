@@ -8,9 +8,8 @@ import {
   Search,
   Usb,
 } from 'lucide-react';
-import { RF_PRESETS } from '../data/defaultGraph';
 import { R820T_GAIN_STEPS_DB } from '../hardware/rtlsdrWebUsb';
-import { HardwareDiagnostics, PresetConfig } from '../types/dsp';
+import { HardwareDiagnostics } from '../types/dsp';
 import { SdrSharpVfo } from './SdrSharpVfo';
 
 interface TopBarProps {
@@ -23,7 +22,6 @@ interface TopBarProps {
   onChangeFreqHz: (hz: number) => void;
   onChangeSampleRate: (hz: number) => void;
   onChangeGain: (gain: number | 'auto') => void;
-  onSelectPreset: (preset: PresetConfig) => void;
   onPlay: () => void;
   onPause: () => void;
   onSearchChange: (q: string) => void;
@@ -49,7 +47,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   onChangeFreqHz,
   onChangeSampleRate,
   onChangeGain,
-  onSelectPreset,
   onPlay,
   onPause,
   onSearchChange,
@@ -57,7 +54,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSaveGraph,
   onLoadGraph,
 }) => {
-  const [openMenu, setOpenMenu] = useState<'sr' | 'gain' | 'presets' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'sr' | 'gain' | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -246,58 +243,6 @@ export const TopBar: React.FC<TopBarProps> = ({
             <span>Play</span>
           </button>
         )}
-
-        {/* Presets Dropdown */}
-        <div className="relative" onClick={(e) => e.stopPropagation()}>
-          <button
-            type="button"
-            onClick={() => setOpenMenu(openMenu === 'presets' ? null : 'presets')}
-            className="h-[32px] px-2.5 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] hover:bg-slate-100 text-[12px] font-medium text-[#334155] flex items-center gap-1.5 whitespace-nowrap"
-          >
-            <span>Presets</span>
-            <ChevronDown size={13} className="text-slate-500" />
-          </button>
-          {openMenu === 'presets' && (
-            <div className="absolute left-0 top-[36px] w-72 max-h-[380px] overflow-y-auto dsp-scroll bg-white border border-[#E2E8F0] rounded-[10px] shadow-lg py-1.5 z-50">
-              {RF_PRESETS.map((p) => {
-                const isActive = Math.abs(centerFreqHz - p.centerFreqHz) < 500;
-                const modBadge =
-                  p.modulation === 'WBFM'
-                    ? 'bg-blue-50 text-blue-700 border-blue-200'
-                    : p.modulation === 'NFM'
-                    ? 'bg-violet-50 text-violet-700 border-violet-200'
-                    : 'bg-amber-50 text-amber-700 border-amber-200';
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => {
-                      onSelectPreset(p);
-                      setOpenMenu(null);
-                    }}
-                    className={`w-full text-left px-3 py-1.5 transition-colors ${
-                      isActive ? 'bg-indigo-50/70' : 'hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[12px] font-semibold text-[#0F172A] truncate">
-                        {p.name}
-                      </span>
-                      <span
-                        className={`px-1.5 py-[1px] rounded border text-[9.5px] font-semibold shrink-0 ${modBadge}`}
-                      >
-                        {p.modulation}
-                      </span>
-                    </div>
-                    <div className="text-[10.5px] text-slate-500 leading-snug">
-                      {p.description}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
       </div>
 
       {/* Right Search + Actions */}

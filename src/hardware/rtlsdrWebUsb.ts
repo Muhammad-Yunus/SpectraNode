@@ -819,6 +819,7 @@ export class RtlSdrWebUsbDriver {
       if (wasStreaming || this.readLoopPromise) {
         await this.stopStreamingAndWait();
       }
+      await this.resetBuffer();
       await this.setSampleRateInternal(sampleRateHz);
       await this.setCenterFreqInternal(freqHz);
       await this.setGainInternal(gainDb);
