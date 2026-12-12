@@ -5,8 +5,8 @@ export interface Spectrum3dCamera {
 }
 
 export const DEFAULT_3D_CAMERA: Spectrum3dCamera = {
-  yaw: -0.44,
-  pitch: 0.46,
+  yaw: 0.46,
+  pitch: 0.56,
   zoom: 1.0,
 };
 
@@ -159,17 +159,20 @@ export function renderBlended3dSpectrum(
 
   const halfX = 1.15;
   const halfZ = 0.92;
-  const floorY = -0.36;
-  const heightGain = 0.98;
+  const floorY = -0.42;
+  const heightGain = 0.96;
   const camDist = 4.1;
-  const scale = Math.min(w * (compact ? 0.39 : 0.37), h * (compact ? 0.64 : 0.66)) * camera.zoom;
-  const originY = h * (compact ? 0.56 : 0.55);
+  const scale = Math.min(w * (compact ? 0.30 : 0.29), h * (compact ? 0.37 : 0.36)) * camera.zoom;
+  const originY = h * (compact ? 0.44 : 0.42);
 
+  // Right-handed elevated orbit camera:
+  // yaw > 0 places camera toward +X (top-right corner looking down-left across live front into history)
+  // pitch > 0 elevates camera above the ground plane looking downward
   const project = (x: number, y: number, z: number): { sx: number; sy: number; depth: number } => {
     const x1 = x * cosY - z * sinY;
-    const z1 = x * sinY + z * cosY;
-    const y2 = y * cosP - z1 * sinP;
-    const z2 = y * sinP + z1 * cosP;
+    const zAway = -x * sinY - z * cosY;
+    const y2 = y * cosP + zAway * sinP;
+    const z2 = zAway * cosP - y * sinP;
     const persp = camDist / Math.max(0.7, camDist + z2);
     return {
       sx: w * 0.5 + x1 * scale * persp,
@@ -324,8 +327,13 @@ export function renderBlended3dSpectrum(
     ctx.closePath();
 
     if (isLiveFront) {
-      const fillGrad = ctx.createLinearGradient(0, baseL.sy - scale * 0.65, 0, baseL.sy);
-      fillGrad.addColorStop(0, palette === 'plasma' ? 'rgba(244, 114, 182, 0.42)' : 'rgba(56, 189, 248, 0.44)');
+      let minTopY = baseL.sy;
+      for (let c = 0; c < cols; c++) {
+        if (ysTop[c] < minTopY) minTopY = ysTop[c];
+      }
+      const gradTop = Math.min(minTopY, baseL.sy - scale * 0.45);
+      const fillGrad = ctx.createLinearGradient(0, gradTop, 0, Math.max(baseL.sy, baseR.sy));
+      fillGrad.addColorStop(0, palette === 'plasma' ? 'rgba(244, 114, 182, 0.44)' : 'rgba(56, 189, 248, 0.44)');
       fillGrad.addColorStop(1, 'rgba(11, 18, 34, 0.88)');
       ctx.fillStyle = fillGrad;
     } else {
