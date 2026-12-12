@@ -169,6 +169,14 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const worldRef = useRef<HTMLDivElement | null>(null);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const panRef = useRef(pan);
+  panRef.current = pan;
+  const onZoomChangeRef = useRef(onZoomChange);
+  onZoomChangeRef.current = onZoomChange;
+  const onPanChangeRef = useRef(onPanChange);
+  onPanChangeRef.current = onPanChange;
   const [portCoords, setPortCoords] = useState<Record<string, { x: number; y: number }>>({});
   const [draggingNode, setDraggingNode] = useState<{
     id: string;
@@ -415,13 +423,68 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
     setWiringFrom(null);
   };
 
-  const handleWheel = (e: React.WheelEvent) => {
-    if (e.ctrlKey || e.metaKey) {
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const handleNativeWheel = (e: WheelEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('.dsp-scroll')) return;
+      if (Math.abs(e.deltaY) < 0.01) return;
+
       e.preventDefault();
-      const delta = e.deltaY > 0 ? -0.08 : 0.08;
-      onZoomChange(Math.max(0.45, Math.min(1.6, Number((zoom + delta).toFixed(2)))));
-    }
-  };
+      const curZoom = zoomRef.current;
+      const curPan = panRef.current;
+      const clampedDelta = Math.max(-140, Math.min(140, e.deltaY));
+      const scaleFactor = Math.exp(-clampedDelta * 0.0014);
+      const nextZoom = Math.max(
+        0.35,
+        Math.min(1.8, Number((curZoom * scaleFactor).toFixed(3)))
+      );
+      if (Math.abs(nextZoom - curZoom) < 0.001) return;
+
+      const rect = el.getBoundingClientRect();
+      const cursorX = e.clientX - rect.left;
+      const cursorY = e.clientY - rect.top;
+      const worldX = (cursorX - curPan.x) / curZoom;
+      const worldY = (cursorY - curPan.y) / curZoom;
+      const nextPan = {
+        x: Math.round(cursorX - worldX * nextZoom),
+        y: Math.round(cursorY - worldY * nextZoom),
+      };
+
+      zoomRef.current = nextZoom;
+      panRef.current = nextPan;
+      onZoomChangeRef.current(nextZoom);
+      onPanChangeRef.current(nextPan);
+    };
+
+    el.addEventListener('wheel', handleNativeWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', handleNativeWheel);
+    };
+  }, []);
+
+  const zoomAroundViewportCenter = useCallback(
+    (nextZoomRaw: number) => {
+      const nextZoom = Math.max(0.35, Math.min(1.8, Number(nextZoomRaw.toFixed(2))));
+      const el = containerRef.current;
+      if (!el) {
+        onZoomChange(nextZoom);
+        return;
+      }
+      const cx = el.clientWidth * 0.5;
+      const cy = el.clientHeight * 0.5;
+      const wx = (cx - pan.x) / zoom;
+      const wy = (cy - pan.y) / zoom;
+      onZoomChange(nextZoom);
+      onPanChange({
+        x: Math.round(cx - wx * nextZoom),
+        y: Math.round(cy - wy * nextZoom),
+      });
+    },
+    [zoom, pan.x, pan.y, onZoomChange, onPanChange]
+  );
 
   const graphBounds = useMemo(() => {
     if (nodes.length === 0) {
@@ -488,7 +551,6 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
       onMouseLeave={handleMouseUp}
-      onWheel={handleWheel}
       className="relative flex-1 w-full h-full overflow-hidden select-none canvas-dot-grid"
       style={{
         backgroundPosition: `${pan.x}px ${pan.y}px`,
@@ -897,7 +959,7 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
           <div className="flex items-center bg-slate-100/85 rounded-[6px] p-[2px] border border-slate-200/70">
             <button
               type="button"
-              onClick={() => onZoomChange(Math.max(0.42, Number((zoom - 0.1).toFixed(2))))}
+              onClick={() => zoomAroundViewportCenter(zoom - 0.1)}
               title="Zoom Out"
               className="w-[20px] h-[18px] rounded-[4px] hover:bg-white flex items-center justify-center text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
             >
@@ -916,7 +978,7 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => onZoomChange(Math.min(1.6, Number((zoom + 0.1).toFixed(2))))}
+              onClick={() => zoomAroundViewportCenter(zoom + 0.1)}
               title="Zoom In"
               className="w-[20px] h-[18px] rounded-[4px] hover:bg-white flex items-center justify-center text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
             >

@@ -726,22 +726,20 @@ export default function App() {
       .then(async (diag) => {
         if (!mounted || !diag || !diag.connected) return;
         const target = latestRfConfigRef.current;
-        if (target.ppmCorrection !== 0 && usb.isOpen()) {
-          await usb.setFreqCorrectionPpm(target.ppmCorrection);
-        }
-        if (target.directSamplingMode !== 'off' && usb.isOpen()) {
-          await usb.setDirectSampling(target.directSamplingMode);
-        }
-        if (target.biasTeeEnabled && usb.isOpen()) {
-          await usb.setBiasTee(true);
-        }
         if (
           usb.isOpen() &&
-          (target.centerFreqHz !== initialRf.centerFreqHz ||
+          (target.ppmCorrection !== 0 ||
+            target.directSamplingMode !== 'off' ||
+            target.biasTeeEnabled ||
+            target.centerFreqHz !== initialRf.centerFreqHz ||
             target.sampleRateHz !== initialRf.sampleRateHz ||
             target.rfGainDb !== initialRf.rfGainDb)
         ) {
-          await usb.resync(target.centerFreqHz, target.sampleRateHz, target.rfGainDb, false);
+          await usb.resync(target.centerFreqHz, target.sampleRateHz, target.rfGainDb, false, {
+            ppmCorrection: target.ppmCorrection,
+            directSamplingMode: target.directSamplingMode,
+            biasTeeEnabled: target.biasTeeEnabled,
+          });
         }
         if (!mounted) return;
         if (usb.isOpen()) {
@@ -859,6 +857,7 @@ export default function App() {
       setWaterfallPalette(proj.waterfallPalette);
       setPpmCorrection(proj.ppmCorrection);
       setSelectedNodeId(null);
+      setScannerActive(false);
 
       const srcNode = proj.graph.nodes.find((n) => n.kind === 'rtl_source');
       const nextDirectSampling: RtlDirectSamplingMode =
@@ -886,19 +885,30 @@ export default function App() {
       }
 
       if (usbDriverRef.current?.isOpen()) {
-        void usbDriverRef.current.setFreqCorrectionPpm(proj.ppmCorrection);
-        void usbDriverRef.current.setDirectSampling(nextDirectSampling);
-        void usbDriverRef.current.setBiasTee(nextBiasTee);
         void usbDriverRef.current
           .resync(
             proj.graph.centerFreqHz,
             proj.graph.sampleRateHz,
             proj.graph.rfGainDb,
-            isPlayingRef.current
+            isPlayingRef.current,
+            {
+              directSamplingMode: nextDirectSampling,
+              ppmCorrection: proj.ppmCorrection,
+              biasTeeEnabled: nextBiasTee,
+            }
           )
           .then(() => {
             if (usbDriverRef.current?.isOpen()) {
               setHardwareDiagnostics(usbDriverRef.current.getDiagnostics('connected'));
+            }
+          })
+          .catch(() => {
+            if (usbDriverRef.current) {
+              setHardwareDiagnostics(
+                usbDriverRef.current.isOpen()
+                  ? usbDriverRef.current.getDiagnostics('connected')
+                  : usbDriverRef.current.getDiagnostics('disconnected')
+              );
             }
           });
       } else {
@@ -1175,19 +1185,20 @@ export default function App() {
   };
 
   const handleSelectPreset = (preset: PresetConfig) => {
+    const activeRf = latestRfConfigRef.current;
     const nextDirectMode: RtlDirectSamplingMode =
       preset.centerFreqHz < 24_000_000 ? 'q_branch' : 'off';
     const nextGraph = createPresetPipelineGraph(preset);
-    nextGraph.rfGainDb = graph.rfGainDb;
+    nextGraph.rfGainDb = activeRf.rfGainDb;
     nextGraph.nodes = nextGraph.nodes.map((n) =>
       n.kind === 'rtl_source'
         ? {
             ...n,
             params: {
               ...n.params,
-              rfGainDb: graph.rfGainDb,
+              rfGainDb: activeRf.rfGainDb,
               directSamplingMode: nextDirectMode,
-              biasTeeEnabled,
+              biasTeeEnabled: activeRf.biasTeeEnabled,
             },
           }
         : n
@@ -1196,30 +1207,42 @@ export default function App() {
     setDirectSamplingMode(nextDirectMode);
     setGraph(nextGraph);
     setSelectedNodeId(null);
+    setScannerActive(false);
     dspRef.current?.resetRds();
     dspRef.current?.resetTransientState();
     setRdsState(IDLE_RDS);
     setTrackerState(IDLE_TRACKER);
     setToneSnapshot(IDLE_TONE_SNAPSHOT);
 
-    if (!hardwareDiagnostics.connected || !isPlaying) {
+    if ((!usbDriverRef.current?.isOpen() && !cu8BufferRef.current) || !isPlayingRef.current) {
       setOverviewRows(buildIdleOverview(nextGraph));
     }
 
     if (usbDriverRef.current?.isOpen()) {
       void usbDriverRef.current
-        .setDirectSampling(nextDirectMode)
-        .then(() =>
-          usbDriverRef.current!.resync(
-            preset.centerFreqHz,
-            preset.sampleRateHz,
-            graph.rfGainDb,
-            isPlaying
-          )
+        .resync(
+          preset.centerFreqHz,
+          preset.sampleRateHz,
+          activeRf.rfGainDb,
+          isPlayingRef.current,
+          {
+            directSamplingMode: nextDirectMode,
+            ppmCorrection: activeRf.ppmCorrection,
+            biasTeeEnabled: activeRf.biasTeeEnabled,
+          }
         )
         .then(() => {
           if (usbDriverRef.current?.isOpen()) {
             setHardwareDiagnostics(usbDriverRef.current.getDiagnostics('connected'));
+          }
+        })
+        .catch(() => {
+          if (usbDriverRef.current) {
+            setHardwareDiagnostics(
+              usbDriverRef.current.isOpen()
+                ? usbDriverRef.current.getDiagnostics('connected')
+                : usbDriverRef.current.getDiagnostics('disconnected')
+            );
           }
         });
     } else {
@@ -1350,14 +1373,12 @@ export default function App() {
       graph.rfGainDb
     );
     if (diag.connected && usb.isOpen()) {
-      if (ppmCorrection !== 0) {
-        await usb.setFreqCorrectionPpm(ppmCorrection);
-      }
-      if (directSamplingMode !== 'off') {
-        await usb.setDirectSampling(directSamplingMode);
-      }
-      if (biasTeeEnabled) {
-        await usb.setBiasTee(true);
+      if (ppmCorrection !== 0 || directSamplingMode !== 'off' || biasTeeEnabled) {
+        await usb.resync(graph.centerFreqHz, graph.sampleRateHz, graph.rfGainDb, false, {
+          ppmCorrection,
+          directSamplingMode,
+          biasTeeEnabled,
+        });
       }
       setHardwareDiagnostics(usb.getDiagnostics('connected'));
       dspRef.current?.resetTransientState();
@@ -1545,7 +1566,12 @@ export default function App() {
     void dspRef.current?.audioSink.ensureStarted();
     if (usbDriverRef.current?.isOpen()) {
       void usbDriverRef.current
-        .resync(graph.centerFreqHz, graph.sampleRateHz, graph.rfGainDb, true)
+        .resync(graph.centerFreqHz, graph.sampleRateHz, graph.rfGainDb, true, {
+          directSamplingMode,
+          ppmCorrection,
+          biasTeeEnabled,
+          forceFullReconfig: true,
+        })
         .then(() => {
           if (usbDriverRef.current?.isOpen()) {
             setHardwareDiagnostics(usbDriverRef.current.getDiagnostics('connected'));
@@ -1947,9 +1973,28 @@ export default function App() {
           onSpawnNode={handleSpawnNode}
           onOpenHardwareModal={() => setHardwareModalOpen(true)}
           onResetWorkspace={() => {
-            setGraph(cloneDefaultGraph());
+            const def = cloneDefaultGraph();
+            setGraph(def);
+            setDirectSamplingMode('off');
             setPan({ x: 0, y: 0 });
             setZoom(1);
+            dspRef.current?.resetRds();
+            dspRef.current?.resetTransientState();
+            if (usbDriverRef.current?.isOpen()) {
+              void usbDriverRef.current
+                .resync(
+                  def.centerFreqHz,
+                  def.sampleRateHz,
+                  def.rfGainDb,
+                  isPlayingRef.current,
+                  { directSamplingMode: 'off' }
+                )
+                .then(() => {
+                  if (usbDriverRef.current?.isOpen()) {
+                    setHardwareDiagnostics(usbDriverRef.current.getDiagnostics('connected'));
+                  }
+                });
+            }
           }}
           onCreateProject={handleCreateProject}
           onSelectProject={handleSelectProject}

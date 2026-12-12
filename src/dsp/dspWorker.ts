@@ -133,8 +133,28 @@ self.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
     }
     case 'process': {
       if (msg.params) latestParams = msg.params;
-      if (!latestParams) return;
-      const snap = dsp.processIqBlock(msg.rawIq, msg.numSamples, latestParams);
+      if (!latestParams) {
+        self.postMessage({
+          type: 'audio',
+          count: 0,
+          active: false,
+          volume: 0,
+        } satisfies WorkerOutboundMessage);
+        return;
+      }
+
+      let snap;
+      try {
+        snap = dsp.processIqBlock(msg.rawIq, msg.numSamples, latestParams);
+      } catch {
+        self.postMessage({
+          type: 'audio',
+          count: 0,
+          active: false,
+          volume: latestParams.volume,
+        } satisfies WorkerOutboundMessage);
+        return;
+      }
 
       if (snap.audioActive && snap.audioCount > 0 && snap.audioLeft && snap.audioRight) {
         const left = snap.audioLeft.slice(0, snap.audioCount);

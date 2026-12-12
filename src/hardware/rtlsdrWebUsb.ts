@@ -119,6 +119,13 @@ const RTL2832_FIR_COEFFS = [
 
 export type IqDataCallback = (iqInterleaved: Float32Array, sampleCount: number) => void;
 
+export interface RtlResyncOptions {
+  directSamplingMode?: RtlDirectSamplingMode;
+  ppmCorrection?: number;
+  biasTeeEnabled?: boolean;
+  forceFullReconfig?: boolean;
+}
+
 export class RtlSdrWebUsbDriver {
   private device: USBDevice | null = null;
   private bulkInEndpoint = 1;
@@ -130,10 +137,13 @@ export class RtlSdrWebUsbDriver {
   private pllLocked = false;
   private adcSummary = 'Awaiting IQ packets';
 
+  private desiredStreaming = false;
   private streaming = false;
   private loopLaunching = false;
   private streamToken = 0;
-  private readLoopPromise: Promise<void> | null = null;
+  private activeLoopToken = 0;
+  private activeLoopPromise: Promise<void> | null = null;
+  private latestResyncSeq = 0;
   private oddCarryByte: number | null = null;
   private onIqCallback: IqDataCallback | null = null;
   private onDisconnectCallback: ((diag: HardwareDiagnostics) => void) | null = null;
@@ -157,10 +167,11 @@ export class RtlSdrWebUsbDriver {
       usbAny.addEventListener('disconnect', (ev: Event) => {
         const usbEv = ev as unknown as { device?: USBDevice };
         if (this.device && usbEv.device === this.device) {
+          this.desiredStreaming = false;
           this.streaming = false;
           this.loopLaunching = false;
           this.streamToken++;
-          this.readLoopPromise = null;
+          this.activeLoopPromise = null;
           this.onIqCallback = null;
           this.oddCarryByte = null;
           this.device = null;
@@ -180,7 +191,7 @@ export class RtlSdrWebUsbDriver {
   }
 
   isStreaming(): boolean {
-    return this.streaming && (this.readLoopPromise !== null || this.loopLaunching);
+    return this.streaming && (this.activeLoopPromise !== null || this.loopLaunching);
   }
 
   private withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -402,15 +413,17 @@ export class RtlSdrWebUsbDriver {
   }
 
   async close(): Promise<void> {
+    this.desiredStreaming = false;
     this.onIqCallback = null;
     await this.stopStreamingAndWait();
     await this.enqueueControl(async () => {
       const dev = this.device;
       this.device = null;
       this.pllLocked = false;
+      this.desiredStreaming = false;
       this.streaming = false;
       this.loopLaunching = false;
-      this.readLoopPromise = null;
+      this.activeLoopPromise = null;
       this.oddCarryByte = null;
 
       if (dev && dev.opened) {
@@ -528,12 +541,29 @@ export class RtlSdrWebUsbDriver {
   }
 
   async setDirectSampling(mode: RtlDirectSamplingMode): Promise<void> {
-    this.directSamplingMode = mode;
     return this.enqueueControl(async () => {
-      if (!this.isOpen()) return;
+      if (!this.isOpen()) {
+        this.directSamplingMode = mode;
+        return;
+      }
+      if (this.directSamplingMode === mode) return;
+      const wasStreaming =
+        this.desiredStreaming ||
+        this.streaming ||
+        this.loopLaunching ||
+        Boolean(this.activeLoopPromise);
+      if (this.streaming || this.loopLaunching || this.activeLoopPromise) {
+        await this.stopStreamingAndWait();
+      }
       await this.applyDirectSamplingInternal(mode);
+      if (mode === 'off') {
+        await this.setSampleRateInternal(this.currentSampleRate);
+      }
       await this.setCenterFreqInternal(this.currentCenterFreq);
       await this.resetBuffer();
+      if (wasStreaming && this.onIqCallback) {
+        this.startStreaming(this.onIqCallback, { skipReset: true });
+      }
     });
   }
 
@@ -871,15 +901,23 @@ export class RtlSdrWebUsbDriver {
 
   async setSampleRate(rateHz: number): Promise<void> {
     return this.enqueueControl(async () => {
-      const savedCb = this.onIqCallback;
-      const wasStreaming = this.streaming;
-      if (wasStreaming) {
+      if (!this.isOpen()) {
+        this.currentSampleRate = rateHz;
+        return;
+      }
+      const wasStreaming =
+        this.desiredStreaming ||
+        this.streaming ||
+        this.loopLaunching ||
+        Boolean(this.activeLoopPromise);
+      if (this.streaming || this.loopLaunching || this.activeLoopPromise) {
         await this.stopStreamingAndWait();
       }
       await this.setSampleRateInternal(rateHz);
       await this.setCenterFreqInternal(this.currentCenterFreq);
-      if (wasStreaming && savedCb) {
-        this.startStreaming(savedCb, { skipReset: true });
+      await this.resetBuffer();
+      if (wasStreaming && this.onIqCallback) {
+        this.startStreaming(this.onIqCallback, { skipReset: true });
       }
     });
   }
@@ -888,52 +926,115 @@ export class RtlSdrWebUsbDriver {
     freqHz: number,
     sampleRateHz: number,
     gainDb: number | 'auto',
-    forceResume = false
+    forceResume = false,
+    options?: RtlResyncOptions
   ): Promise<void> {
+    const reqSeq = ++this.latestResyncSeq;
+    if (forceResume) {
+      this.desiredStreaming = true;
+    }
     return this.enqueueControl(async () => {
-      if (!this.isOpen()) return;
-      const savedCb = this.onIqCallback;
-      const wasStreaming = this.streaming;
-      if (wasStreaming || this.readLoopPromise) {
+      if (!this.isOpen()) {
+        if (options?.directSamplingMode !== undefined) {
+          this.directSamplingMode = options.directSamplingMode;
+        }
+        if (options?.ppmCorrection !== undefined) {
+          this.ppmCorrection = Math.max(-200, Math.min(200, options.ppmCorrection));
+        }
+        if (options?.biasTeeEnabled !== undefined) {
+          this.biasTeeEnabled = options.biasTeeEnabled;
+        }
+        this.currentCenterFreq = freqHz;
+        this.currentSampleRate = sampleRateHz;
+        this.currentGainDb = gainDb;
+        return;
+      }
+
+      if (reqSeq !== this.latestResyncSeq) {
+        return;
+      }
+
+      const wasStreaming =
+        this.desiredStreaming ||
+        this.streaming ||
+        this.loopLaunching ||
+        Boolean(this.activeLoopPromise);
+      if (this.streaming || this.loopLaunching || this.activeLoopPromise) {
         await this.stopStreamingAndWait();
       }
-      if (this.device && this.device.opened) {
-        try {
-          await this.withTimeout(
-            this.device.clearHalt('in', this.bulkInEndpoint),
-            400,
-            'USB clearHalt'
-          );
-        } catch {
-          // Ignore if endpoint is not halted
+
+      if (reqSeq !== this.latestResyncSeq || !this.isOpen()) {
+        return;
+      }
+
+      let directSamplingChanged = false;
+      if (
+        options?.directSamplingMode !== undefined &&
+        options.directSamplingMode !== this.directSamplingMode
+      ) {
+        await this.applyDirectSamplingInternal(options.directSamplingMode);
+        directSamplingChanged = true;
+      }
+
+      let ppmChanged = false;
+      if (options?.ppmCorrection !== undefined) {
+        const clampedPpm = Math.max(-200, Math.min(200, options.ppmCorrection));
+        if (clampedPpm !== this.ppmCorrection) {
+          this.ppmCorrection = clampedPpm;
+          await this.setSampleFreqCorrection(clampedPpm);
+          await this.setIfFreq(this.currentIfFreq);
+          ppmChanged = true;
         }
       }
-      await this.resetBuffer();
-      await this.setSampleRateInternal(sampleRateHz);
+
+      if (
+        options?.biasTeeEnabled !== undefined &&
+        options.biasTeeEnabled !== this.biasTeeEnabled
+      ) {
+        await this.applyBiasTeeInternal(options.biasTeeEnabled);
+      }
+
+      const needSampleRateUpdate =
+        Boolean(options?.forceFullReconfig) ||
+        directSamplingChanged ||
+        ppmChanged ||
+        sampleRateHz !== this.currentSampleRate ||
+        !this.pllLocked;
+
+      if (needSampleRateUpdate) {
+        await this.setSampleRateInternal(sampleRateHz);
+      }
+
       await this.setCenterFreqInternal(freqHz);
       await this.setGainInternal(gainDb);
       await this.resetBuffer();
-      if ((wasStreaming || forceResume) && savedCb) {
-        this.startStreaming(savedCb, { skipReset: true });
+
+      if (reqSeq === this.latestResyncSeq && (wasStreaming || forceResume) && this.onIqCallback) {
+        this.startStreaming(this.onIqCallback, { skipReset: true });
       }
     });
   }
 
   async setFreqCorrectionPpm(ppm: number): Promise<void> {
-    this.ppmCorrection = Math.max(-200, Math.min(200, ppm));
+    const clampedPpm = Math.max(-200, Math.min(200, ppm));
     return this.enqueueControl(async () => {
+      this.ppmCorrection = clampedPpm;
       if (!this.isOpen()) return;
-      const savedCb = this.onIqCallback;
-      const wasStreaming = this.streaming;
-      if (wasStreaming || this.readLoopPromise) {
+      const wasStreaming =
+        this.desiredStreaming ||
+        this.streaming ||
+        this.loopLaunching ||
+        Boolean(this.activeLoopPromise);
+      if (this.streaming || this.loopLaunching || this.activeLoopPromise) {
         await this.stopStreamingAndWait();
       }
       await this.setSampleFreqCorrection(this.ppmCorrection);
       await this.setIfFreq(this.currentIfFreq);
       await this.setSampleRateInternal(this.currentSampleRate);
       await this.setCenterFreqInternal(this.currentCenterFreq);
-      if (wasStreaming && savedCb) {
-        this.startStreaming(savedCb, { skipReset: true });
+      await this.resetBuffer();
+      if (wasStreaming && this.onIqCallback) {
+        this.startStreaming(this.onIqCallback, { skipReset: true });
       }
     });
   }
@@ -1110,22 +1211,23 @@ export class RtlSdrWebUsbDriver {
 
   startStreaming(callback: IqDataCallback, options?: { skipReset?: boolean }): void {
     this.onIqCallback = callback;
+    this.desiredStreaming = true;
     if (!this.isOpen()) return;
-    if (this.streaming && (this.readLoopPromise || this.loopLaunching)) {
+    if (this.streaming && (this.activeLoopPromise || this.loopLaunching)) {
       return;
     }
 
     this.streaming = true;
     this.loopLaunching = true;
     const token = ++this.streamToken;
-    const prevLoop = this.readLoopPromise;
+    const prevLoop = this.activeLoopPromise;
 
     const launch = async () => {
       try {
         if (prevLoop) {
           await Promise.race([
             prevLoop.catch(() => undefined),
-            new Promise((r) => setTimeout(r, 450)),
+            new Promise((r) => setTimeout(r, 1500)),
           ]);
         }
         if (!this.streaming || this.streamToken !== token || !this.isOpen()) return;
@@ -1141,8 +1243,9 @@ export class RtlSdrWebUsbDriver {
         if (!this.streaming || this.streamToken !== token || !this.isOpen()) return;
 
         this.oddCarryByte = null;
+        this.activeLoopToken = token;
         const loop = this.bulkReadLoop(token);
-        this.readLoopPromise = loop;
+        this.activeLoopPromise = loop;
         this.loopLaunching = false;
         await loop;
       } finally {
@@ -1156,6 +1259,7 @@ export class RtlSdrWebUsbDriver {
   }
 
   stopStreaming(): void {
+    this.desiredStreaming = false;
     this.streaming = false;
     this.loopLaunching = false;
     this.streamToken++;
@@ -1166,11 +1270,11 @@ export class RtlSdrWebUsbDriver {
     this.streaming = false;
     this.loopLaunching = false;
     this.streamToken++;
-    const active = this.readLoopPromise;
+    const active = this.activeLoopPromise;
     if (active) {
-      const settled = await Promise.race([
+      let settled = await Promise.race([
         active.then(() => true, () => true),
-        new Promise<boolean>((r) => setTimeout(() => r(false), 450)),
+        new Promise<boolean>((r) => setTimeout(() => r(false), 1500)),
       ]);
       if (!settled && this.isOpen() && this.device) {
         try {
@@ -1182,8 +1286,14 @@ export class RtlSdrWebUsbDriver {
         } catch {
           // Ignore if device already disconnected or closed
         }
+        settled = await Promise.race([
+          active.then(() => true, () => true),
+          new Promise<boolean>((r) => setTimeout(() => r(false), 500)),
+        ]);
       }
-      this.readLoopPromise = null;
+      if (settled && this.activeLoopPromise === active) {
+        this.activeLoopPromise = null;
+      }
     }
     this.oddCarryByte = null;
   }
@@ -1220,7 +1330,7 @@ export class RtlSdrWebUsbDriver {
 
         let result: USBInTransferResult;
         try {
-          result = await this.withTimeout(nextTransfer, 2500, 'USB bulk transferIn');
+          result = await this.withTimeout(nextTransfer, 1200, 'USB bulk transferIn');
         } catch {
           inflight.length = 0;
           if (!this.streaming || this.streamToken !== token) break;
@@ -1249,6 +1359,7 @@ export class RtlSdrWebUsbDriver {
         if (result.status === 'stall') {
           inflight.length = 0;
           consecutiveErrors++;
+          if (!this.streaming || this.streamToken !== token) break;
           try {
             await this.withTimeout(
               this.device.clearHalt('in', this.bulkInEndpoint),
@@ -1342,8 +1453,8 @@ export class RtlSdrWebUsbDriver {
         }
       }
     } finally {
-      if (this.streamToken === token) {
-        this.readLoopPromise = null;
+      if (this.activeLoopToken === token) {
+        this.activeLoopPromise = null;
         this.loopLaunching = false;
       }
     }
