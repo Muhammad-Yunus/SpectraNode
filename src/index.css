@@ -141,3 +141,24 @@ input[type='range'].dsp-slider-overlay::-moz-range-track {
 .dsp-scroll::-webkit-scrollbar-thumb:hover {
   background: #94A3B8;
 }
+
+/* Leaflet radar map container & custom marker styling */
+.dsp-leaflet-target-icon,
+.dsp-leaflet-rx-icon,
+.dsp-leaflet-ring-label {
+  background: transparent !important;
+  border: none !important;
+}
+
+.leaflet-container .leaflet-control-attribution {
+  background: rgba(15, 23, 42, 0.72) !important;
+  color: #94A3B8 !important;
+  font-size: 8.5px !important;
+  padding: 1px 5px !important;
+  border-top-left-radius: 4px;
+}
+
+.leaflet-container .leaflet-control-attribution a {
+  color: #7DD3FC !important;
+}
+

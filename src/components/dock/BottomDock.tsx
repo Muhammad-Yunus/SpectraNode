@@ -22,8 +22,9 @@ import {
   Spectrum3dCamera,
   SpectrumHistoryRing,
 } from '../../dsp/spectrum3dRenderer';
-import { renderGeoRadarCanvas, STATION_CITY_PRESETS } from '../../dsp/gisCoastlines';
-import { GeoTrackerSnapshot, SignalOverviewRow } from '../../types/dsp';
+import { STATION_CITY_PRESETS } from '../../dsp/gisCoastlines';
+import { GeoTrackerSnapshot, SignalOverviewRow, TrackerTarget } from '../../types/dsp';
+import { LeafletRadarMap } from './LeafletRadarMap';
 
 export type DockPanelId = 'fft' | 'overview' | 'geomap';
 
@@ -106,12 +107,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   const [dockHeight, setDockHeight] = useState(216);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [hoverInfo, setHoverInfo] = useState<{ freqMhz: string; dbm: string } | null>(null);
+  const [focusedTarget, setFocusedTarget] = useState<TrackerTarget | null>(null);
 
   const orderedPanels = PANEL_META.map((m) => m.id).filter((id) => activePanels.includes(id));
   const visiblePanels: DockPanelId[] =
     orderedPanels.length > 0 ? orderedPanels.slice(0, 2) : ['fft'];
   const hasFft = visiblePanels.includes('fft');
-  const hasGeoMap = visiblePanels.includes('geomap');
   const colSpanClass = visiblePanels.length === 1 ? 'col-span-12' : 'col-span-6';
   const canClosePanel = visiblePanels.length > 1;
 
@@ -120,23 +121,14 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   const fftCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const waterfallCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvas3dRef = useRef<HTMLCanvasElement | null>(null);
-  const geoCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fftSizeRef = useRef<{ w: number; h: number; dpr: number }>({ w: 640, h: 120, dpr: 1 });
   const canvas3dSizeRef = useRef<{ w: number; h: number; dpr: number }>({ w: 640, h: 150, dpr: 1 });
-  const geoSizeRef = useRef<{ w: number; h: number; dpr: number }>({ w: 420, h: 160, dpr: 1 });
   const smoothedFftRef = useRef<Float32Array>(new Float32Array(2048).fill(-105));
   const history3dRef = useRef<SpectrumHistoryRing>(new SpectrumHistoryRing(28, 72));
   const lastHistoryPushRef = useRef<number>(0);
   const last3dDrawTimeRef = useRef<number>(0);
   const needs3dRedrawRef = useRef<boolean>(true);
-  const geoSweepAngleRef = useRef<number>(0);
-  const lastGeoDrawTimeRef = useRef<number>(0);
-  const needsGeoRedrawRef = useRef<boolean>(true);
   const camera3dRef = useRef<Spectrum3dCamera>(camera3d);
-  const trackerStateRef = useRef<GeoTrackerSnapshot>(trackerState);
-  const geoConfigRef = useRef<GeoTrackerDockConfig>(geoTrackerConfig);
-  trackerStateRef.current = trackerState;
-  geoConfigRef.current = geoTrackerConfig;
 
   const orbitDragRef = useRef<{
     startX: number;
@@ -152,10 +144,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     camera3dRef.current = camera3d;
     needs3dRedrawRef.current = true;
   }, [camera3d]);
-
-  useEffect(() => {
-    needsGeoRedrawRef.current = true;
-  }, [trackerState, geoTrackerConfig, hardwareConnected, isPlaying, dockVisible, hasGeoMap, visiblePanels.length]);
 
   const activeSpanHz = spanMode === 'full' ? sampleRateHz : Math.min(sampleRateHz, 500000);
   const isExpanded = dockHeight > 280;
@@ -203,7 +191,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         sectionRef.current.style.height = `${nextH}px`;
       }
       needs3dRedrawRef.current = true;
-      needsGeoRedrawRef.current = true;
     };
     const handleWindowMouseUp = () => {
       if (orbitDragRef.current) {
@@ -237,7 +224,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     const targetExpanded = Math.max(340, Math.min(460, Math.round(window.innerHeight * 0.48)));
     setDockHeight((h) => (h > 280 ? 216 : targetExpanded));
     needs3dRedrawRef.current = true;
-    needsGeoRedrawRef.current = true;
   };
 
   // Sync FFT, Waterfall, 3D, and Geo Map canvas backing resolutions to exact layout pixel bounds
@@ -311,45 +297,24 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       needs3dRedrawRef.current = true;
     };
 
-    const syncGeoSize = () => {
-      const gcanvas = geoCanvasRef.current;
-      if (!gcanvas) return;
-      const rect = gcanvas.getBoundingClientRect();
-      if (rect.width < 10 || rect.height < 10) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const cssW = Math.round(rect.width);
-      const cssH = Math.round(rect.height);
-      const targetW = Math.round(cssW * dpr);
-      const targetH = Math.round(cssH * dpr);
-      if (gcanvas.width !== targetW || gcanvas.height !== targetH) {
-        gcanvas.width = targetW;
-        gcanvas.height = targetH;
-      }
-      geoSizeRef.current = { w: cssW, h: cssH, dpr };
-      needsGeoRedrawRef.current = true;
-    };
-
     syncFftSize();
     syncWaterfallSize();
     sync3dSize();
-    syncGeoSize();
 
     const ro = new ResizeObserver(() => {
       syncFftSize();
       syncWaterfallSize();
       sync3dSize();
-      syncGeoSize();
     });
     if (fftCanvasRef.current) ro.observe(fftCanvasRef.current);
     if (waterfallCanvasRef.current) ro.observe(waterfallCanvasRef.current);
     if (canvas3dRef.current) ro.observe(canvas3dRef.current);
-    if (geoCanvasRef.current) ro.observe(geoCanvasRef.current);
 
     return () => ro.disconnect();
-  }, [dockVisible, viewMode, showFftDbm, showWaterfall, hasFft, hasGeoMap, visiblePanels.length]);
+  }, [dockVisible, viewMode, showFftDbm, showWaterfall, hasFft, visiblePanels.length]);
 
   useEffect(() => {
-    if (!dockVisible || (!hasFft && !hasGeoMap)) return;
+    if (!dockVisible || !hasFft) return;
     let rafId = 0;
 
     const spanRatio = Math.min(1, activeSpanHz / sampleRateHz);
@@ -563,49 +528,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         }
       }
 
-      const geoCanvas = geoCanvasRef.current;
-      if (hasGeoMap && geoCanvas) {
-        const dueForGeoSweep =
-          hardwareConnected && isPlaying && now - lastGeoDrawTimeRef.current >= 32;
-        if (needsGeoRedrawRef.current || dueForGeoSweep || dragResizeRef.current !== null) {
-          const rectW = Math.round(geoCanvas.clientWidth);
-          const rectH = Math.round(geoCanvas.clientHeight);
-          const dpr = Math.min(window.devicePixelRatio || 1, 2);
-          if (
-            rectW > 10 &&
-            rectH > 10 &&
-            (geoCanvas.width !== Math.round(rectW * dpr) ||
-              geoCanvas.height !== Math.round(rectH * dpr))
-          ) {
-            geoCanvas.width = Math.round(rectW * dpr);
-            geoCanvas.height = Math.round(rectH * dpr);
-            geoSizeRef.current = { w: rectW, h: rectH, dpr };
-          }
-          if (hardwareConnected && isPlaying) {
-            geoSweepAngleRef.current = (geoSweepAngleRef.current + 0.036) % (Math.PI * 2);
-          }
-          const gctx = geoCanvas.getContext('2d');
-          if (gctx) {
-            const { w: gw, h: gh, dpr: gDpr } = geoSizeRef.current;
-            gctx.setTransform(gDpr, 0, 0, gDpr, 0, 0);
-            const cfg = geoConfigRef.current;
-            renderGeoRadarCanvas(gctx, gw, gh, {
-              stationLat: cfg.stationLat,
-              stationLon: cfg.stationLon,
-              mapRangeKm: cfg.mapRangeKm,
-              trackerMode: cfg.trackerMode,
-              trackerState: trackerStateRef.current,
-              hardwareConnected,
-              isPlaying,
-              sweepAngle: geoSweepAngleRef.current,
-              detailed: true,
-            });
-          }
-          needsGeoRedrawRef.current = false;
-          lastGeoDrawTimeRef.current = now;
-        }
-      }
-
       rafId = requestAnimationFrame(drawFrame);
     };
 
@@ -614,7 +536,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   }, [
     dockVisible,
     hasFft,
-    hasGeoMap,
     viewMode,
     isPlaying,
     hardwareConnected,
@@ -1288,48 +1209,16 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               </div>
 
               <div className="flex-1 min-h-0 flex gap-2.5">
-                <div className="relative flex-1 min-w-0 min-h-0 bg-[#0B1324] rounded-[8px] border border-slate-800 overflow-hidden">
-                  <canvas
-                    ref={geoCanvasRef}
-                    onWheel={(e) => {
-                      e.preventDefault();
-                      const step = geoTrackerConfig.mapRangeKm >= 600 ? 100 : 50;
-                      const nextKm = Math.max(
-                        50,
-                        Math.min(
-                          1800,
-                          geoTrackerConfig.mapRangeKm + (e.deltaY > 0 ? step : -step)
-                        )
-                      );
-                      onUpdateGeoTrackerConfig({ mapRangeKm: nextKm });
-                    }}
-                    title="Scroll mouse wheel to zoom radar range"
-                    className="w-full h-full block cursor-crosshair"
-                  />
-
-                  <div className="absolute left-2 top-1.5 px-2 py-0.5 rounded bg-slate-950/75 border border-slate-700/70 text-[9.5px] font-mono-tabular text-sky-300 pointer-events-none">
-                    RX {geoTrackerConfig.stationLat.toFixed(2)}°,{' '}
-                    {geoTrackerConfig.stationLon.toFixed(2)}° · {geoTrackerConfig.mapRangeKm} km
-                  </div>
-
-                  <div className="absolute right-2 top-1.5 px-2 py-0.5 rounded bg-slate-950/75 border border-slate-700/70 text-[9.5px] font-mono-tabular text-emerald-300 pointer-events-none flex items-center gap-1.5">
-                    <span className="uppercase">{trackerState.mode}</span>
-                    <span>·</span>
-                    <span>SNR {trackerState.carrierSnrDb.toFixed(1)} dB</span>
-                    <span>·</span>
-                    <span>{trackerState.targets.length} tgt</span>
-                    {trackerState.mode === 'noaa' && (
-                      <>
-                        <span>·</span>
-                        <span className="text-pink-300">{trackerState.aptLineCount}L APT</span>
-                      </>
-                    )}
-                  </div>
-
-                  <div className="absolute left-2 bottom-1.5 px-2 py-0.5 rounded bg-slate-950/70 border border-slate-800 text-[9.5px] font-mono-tabular text-slate-300 pointer-events-none max-w-[75%] truncate">
-                    {trackerState.statusText}
-                  </div>
-                </div>
+                <LeafletRadarMap
+                  stationLat={geoTrackerConfig.stationLat}
+                  stationLon={geoTrackerConfig.stationLon}
+                  mapRangeKm={geoTrackerConfig.mapRangeKm}
+                  trackerMode={geoTrackerConfig.trackerMode}
+                  trackerState={trackerState}
+                  hardwareConnected={hardwareConnected}
+                  isPlaying={isPlaying}
+                  focusTarget={focusedTarget}
+                />
 
                 <div className="w-[205px] lg:w-[238px] shrink-0 rounded-[8px] border border-slate-200 bg-slate-50/70 flex flex-col min-h-0 overflow-hidden">
                   <div className="px-2.5 py-1.5 border-b border-slate-200 bg-white flex items-center justify-between text-[10.5px]">
@@ -1348,9 +1237,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                             ? 'bg-emerald-400'
                             : 'bg-pink-400';
                         return (
-                          <div
+                          <button
                             key={tgt.id}
-                            className="rounded-[6px] border border-slate-200 bg-white px-2 py-1.5 text-[10.5px]"
+                            type="button"
+                            onClick={() => setFocusedTarget({ ...tgt })}
+                            title="Center map on target"
+                            className="w-full text-left rounded-[6px] border border-slate-200 bg-white hover:border-emerald-300 hover:bg-emerald-50/40 transition-colors px-2 py-1.5 text-[10.5px] cursor-pointer"
                           >
                             <div className="flex items-center justify-between gap-1">
                               <div className="flex items-center gap-1.5 min-w-0">
@@ -1377,7 +1269,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                                   : `${Math.round(tgt.headingDeg)}°`}
                               </span>
                             </div>
-                          </div>
+                          </button>
                         );
                       })
                     ) : (
