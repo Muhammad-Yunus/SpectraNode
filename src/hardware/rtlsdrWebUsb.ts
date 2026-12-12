@@ -1090,8 +1090,10 @@ export class RtlSdrWebUsbDriver {
   }
 
   private async bulkReadLoop(token: number): Promise<void> {
-    const transferSize = 16384 * 2;
-    const iqOut = new Float32Array(transferSize + 2);
+    const QUEUE_DEPTH = 3;
+    const transferSize = 65536; // 32768 IQ samples (~13.6 ms at 2.4 MSPS)
+    const iqOut = new Float32Array(transferSize + 4);
+    const inflight: Array<Promise<USBInTransferResult>> = [];
     let statCounter = 0;
     let consecutiveErrors = 0;
 
@@ -1102,14 +1104,26 @@ export class RtlSdrWebUsbDriver {
         this.device &&
         this.device.opened
       ) {
+        while (
+          inflight.length < QUEUE_DEPTH &&
+          this.streaming &&
+          this.streamToken === token &&
+          this.device &&
+          this.device.opened
+        ) {
+          const pending = this.device.transferIn(this.bulkInEndpoint, transferSize);
+          pending.catch(() => {});
+          inflight.push(pending);
+        }
+
+        const nextTransfer = inflight.shift();
+        if (!nextTransfer) break;
+
         let result: USBInTransferResult;
         try {
-          result = await this.withTimeout(
-            this.device.transferIn(this.bulkInEndpoint, transferSize),
-            2500,
-            'USB bulk transferIn'
-          );
+          result = await this.withTimeout(nextTransfer, 2500, 'USB bulk transferIn');
         } catch {
+          inflight.length = 0;
           if (!this.streaming || this.streamToken !== token) break;
           if (!this.device || !this.device.opened) {
             throw new Error('USB device closed during transfer');
@@ -1134,6 +1148,7 @@ export class RtlSdrWebUsbDriver {
         if (!this.streaming || this.streamToken !== token) break;
 
         if (result.status === 'stall') {
+          inflight.length = 0;
           consecutiveErrors++;
           try {
             await this.withTimeout(

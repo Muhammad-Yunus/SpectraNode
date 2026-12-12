@@ -366,6 +366,8 @@ export class WebAudioSink {
   private readPtr = 0;
   private volume = 0.65;
   private muted = true;
+  private prebuffering = true;
+  private lastOutSample = 0;
 
   getActualSampleRate(): number {
     return this.ctx?.sampleRate || 48000;
@@ -391,13 +393,41 @@ export class WebAudioSink {
         this.scriptNode.onaudioprocess = (ev) => {
           const out = ev.outputBuffer.getChannelData(0);
           const len = this.ring.length;
-          for (let i = 0; i < out.length; i++) {
-            if (!this.muted && this.readPtr !== this.writePtr) {
-              out[i] = this.ring[this.readPtr];
-              this.readPtr = (this.readPtr + 1) % len;
+          const avail = (this.writePtr - this.readPtr + len) % len;
+
+          if (this.muted) {
+            out.fill(0);
+            this.lastOutSample = 0;
+            return;
+          }
+
+          if (this.prebuffering) {
+            if (avail >= 2048) {
+              this.prebuffering = false;
             } else {
-              out[i] = 0;
+              for (let i = 0; i < out.length; i++) {
+                this.lastOutSample *= 0.9;
+                out[i] = this.lastOutSample;
+              }
+              return;
             }
+          }
+
+          let underrun = false;
+          for (let i = 0; i < out.length; i++) {
+            if (this.readPtr !== this.writePtr) {
+              const s = this.ring[this.readPtr];
+              this.readPtr = (this.readPtr + 1) % len;
+              this.lastOutSample = s;
+              out[i] = s;
+            } else {
+              underrun = true;
+              this.lastOutSample *= 0.92;
+              out[i] = this.lastOutSample;
+            }
+          }
+          if (underrun) {
+            this.prebuffering = true;
           }
         };
 
@@ -433,6 +463,8 @@ export class WebAudioSink {
 
     if (changed) {
       this.readPtr = this.writePtr;
+      this.prebuffering = true;
+      this.lastOutSample = 0;
       if (this.gainNode && this.ctx && this.ctx.state !== 'closed') {
         this.gainNode.gain.setTargetAtTime(
           this.muted ? 0 : this.volume,
@@ -457,6 +489,10 @@ export class WebAudioSink {
       if (this.writePtr === this.readPtr) {
         this.readPtr = (this.readPtr + 1) % len;
       }
+    }
+    const avail = (this.writePtr - this.readPtr + len) % len;
+    if (avail > 16384) {
+      this.readPtr = (this.writePtr - 4096 + len) % len;
     }
   }
 
@@ -534,10 +570,11 @@ export class DspProcessor {
 
   // NCO & FIR state
   private ncoPhase = 0;
-  private readonly firNumTaps = 31;
-  private readonly firCoeffs = new Float32Array(31);
-  private readonly firHistI = new Float32Array(31);
-  private readonly firHistQ = new Float32Array(31);
+  private decimCounter = 0;
+  private readonly firNumTaps = 63;
+  private readonly firCoeffs = new Float32Array(63);
+  private readonly firHistI = new Float32Array(63);
+  private readonly firHistQ = new Float32Array(63);
   private firHistPtr = 0;
   private lastFirBw = -1;
   private lastFirRate = -1;
@@ -546,6 +583,8 @@ export class DspProcessor {
   private prevDiscI = 1;
   private prevDiscQ = 0;
   private deEmphPrev = 0;
+  private fmAudioDcIn = 0;
+  private fmAudioDcOut = 0;
   private amDcPrevIn = 0;
   private amDcPrevOut = 0;
   private amAudioGain = 1.0;
@@ -563,12 +602,12 @@ export class DspProcessor {
   private cu8ByteCount = 0;
   private static readonly MAX_CU8_BYTES = 64 * 1024 * 1024;
 
-  // Working buffers
-  private readonly preAgcIq = new Float32Array(16384 * 2);
-  private readonly workIq = new Float32Array(16384 * 2);
-  private readonly decimatedIq = new Float32Array(4096 * 2);
-  private readonly mpxBuf = new Float32Array(4096);
-  private readonly audioBuf = new Float32Array(4096);
+  // Working buffers (sized for 64KB pipelined WebUSB chunks)
+  private readonly preAgcIq = new Float32Array(65536 * 2);
+  private readonly workIq = new Float32Array(65536 * 2);
+  private readonly decimatedIq = new Float32Array(16384 * 2);
+  private readonly mpxBuf = new Float32Array(16384);
+  private readonly audioBuf = new Float32Array(8192);
 
   // Shared 60 FPS Telemetry Arrays
   readonly fftDbm = new Float32Array(2048).fill(-105);
@@ -607,12 +646,15 @@ export class DspProcessor {
     this.dcPrevOutQ = 0;
     this.agcGain = 1.0;
     this.ncoPhase = 0;
+    this.decimCounter = 0;
     this.firHistI.fill(0);
     this.firHistQ.fill(0);
     this.firHistPtr = 0;
     this.prevDiscI = 1;
     this.prevDiscQ = 0;
     this.deEmphPrev = 0;
+    this.fmAudioDcIn = 0;
+    this.fmAudioDcOut = 0;
     this.amDcPrevIn = 0;
     this.amDcPrevOut = 0;
     this.amAudioGain = 1.0;
@@ -676,7 +718,7 @@ export class DspProcessor {
     numSamples: number,
     params: DspRunParams
   ): DspTelemetrySnapshot {
-    const count = Math.min(numSamples, 16384);
+    const count = Math.min(numSamples, 65536);
     this.computeFirCoefficients(params.bandwidthHz, params.sampleRateHz);
 
     // 1. Conditioning: DC Blocker -> preAgcIq (for true RF spectrum) + RMS AGC -> workIq (for demod)
@@ -693,7 +735,7 @@ export class DspProcessor {
     if (params.agcConnected) {
       const targetRms = 0.18 + (params.agcLevel / 100) * 0.65;
       let powerAcc = 0;
-      const dcAlpha = 0.995;
+      const dcAlpha = 0.999;
 
       for (let i = 0; i < count; i++) {
         const inI = rawIq[i * 2];
@@ -799,6 +841,7 @@ export class DspProcessor {
       };
     }
 
+    const maxDecim = 16384;
     if (params.firConnected) {
       const ncoStep = (-2 * Math.PI * params.centerOffsetHz) / params.sampleRateHz;
       const TAPS = this.firNumTaps;
@@ -818,7 +861,7 @@ export class DspProcessor {
         this.firHistQ[this.firHistPtr] = mQ;
         this.firHistPtr = (this.firHistPtr + 1) % TAPS;
 
-        if (i % decimFactor === 0 && decimCount < 4096) {
+        if (this.decimCounter === 0 && decimCount < maxDecim) {
           let accI = 0;
           let accQ = 0;
           let p = this.firHistPtr;
@@ -832,13 +875,17 @@ export class DspProcessor {
           this.decimatedIq[decimCount * 2 + 1] = accQ;
           decimCount++;
         }
+        this.decimCounter = (this.decimCounter + 1) % decimFactor;
       }
     } else if (params.demodMode !== 'none' || params.rdsConnected) {
       // Unfiltered bypass decimation when user explicitly wires without FIR
-      for (let i = 0; i < count && decimCount < 4096; i += decimFactor) {
-        this.decimatedIq[decimCount * 2] = this.workIq[i * 2];
-        this.decimatedIq[decimCount * 2 + 1] = this.workIq[i * 2 + 1];
-        decimCount++;
+      for (let i = 0; i < count; i++) {
+        if (this.decimCounter === 0 && decimCount < maxDecim) {
+          this.decimatedIq[decimCount * 2] = this.workIq[i * 2];
+          this.decimatedIq[decimCount * 2 + 1] = this.workIq[i * 2 + 1];
+          decimCount++;
+        }
+        this.decimCounter = (this.decimCounter + 1) % decimFactor;
       }
     }
 
@@ -890,6 +937,7 @@ export class DspProcessor {
     const bbRc = 1 / (2 * Math.PI * bbCutoffHz);
     const bbAlpha = (1 / interRate) / (bbRc + 1 / interRate);
     const amDcAlpha = Math.max(0.95, 1 - (2 * Math.PI * 60) / interRate);
+    const fmDcAlpha = Math.max(0.98, 1 - (2 * Math.PI * 25) / targetAudioRate);
 
     if ((params.demodMode !== 'none' || params.rdsConnected) && decimCount > 0 && !squelched) {
       let pilotI = 0;
@@ -940,20 +988,22 @@ export class DspProcessor {
             const interp = this.prevBbAudio + t * (this.basebandAudioLpf - this.prevBbAudio);
 
             if (audioCount < this.audioBuf.length) {
-              if (params.demodMode === 'wbfm') {
+              if (params.demodMode === 'wbfm' || params.demodMode === 'nfm') {
                 if (hasDeEmph) {
                   this.deEmphPrev = interp * (1 - deEmphAlpha) + this.deEmphPrev * deEmphAlpha;
                 } else {
                   this.deEmphPrev = interp;
                 }
-                this.audioBuf[audioCount++] = this.deEmphPrev * (params.stereoMode ? 1.0 : 0.9);
-              } else if (params.demodMode === 'nfm') {
-                if (hasDeEmph) {
-                  this.deEmphPrev = interp * (1 - deEmphAlpha) + this.deEmphPrev * deEmphAlpha;
-                } else {
-                  this.deEmphPrev = interp;
-                }
-                this.audioBuf[audioCount++] = this.deEmphPrev;
+                const dcRemoved =
+                  this.deEmphPrev - this.fmAudioDcIn + fmDcAlpha * this.fmAudioDcOut;
+                this.fmAudioDcIn = this.deEmphPrev;
+                this.fmAudioDcOut = Number.isFinite(dcRemoved) ? dcRemoved : 0;
+                const stereoScale =
+                  params.demodMode === 'wbfm' && !params.stereoMode ? 0.9 : 1.0;
+                this.audioBuf[audioCount++] = Math.max(
+                  -1,
+                  Math.min(1, this.fmAudioDcOut * stereoScale)
+                );
               } else if (params.demodMode === 'am') {
                 const gained = interp * (params.amAgcEnabled ? this.amAudioGain : 1.8);
                 amSqAcc += interp * interp;
@@ -1015,7 +1065,8 @@ export class DspProcessor {
 
     if (audioActive && audioCount > 0) {
       for (let i = 0; i < 256; i++) {
-        this.audioWaveform[i] = this.audioBuf[i % audioCount];
+        const srcIdx = Math.min(audioCount - 1, Math.floor((i * audioCount) / 256));
+        this.audioWaveform[i] = this.audioBuf[srcIdx];
       }
       this.audioSink.setVolume(params.volume / 100);
       this.audioSink.setEnabled(true);
