@@ -25,7 +25,7 @@ import { TopBar } from './components/TopBar';
 import { FrequencyRuler } from './components/FrequencyRuler';
 import { LeftRail, RailTab } from './components/LeftRail';
 import { NodeGraphCanvas } from './components/canvas/NodeGraphCanvas';
-import { BottomDock } from './components/dock/BottomDock';
+import { BottomDock, DockPanelId, GeoTrackerDockConfig } from './components/dock/BottomDock';
 import { HardwareModal } from './components/HardwareModal';
 import { BlockPropertiesDrawer } from './components/BlockPropertiesDrawer';
 
@@ -110,6 +110,16 @@ export default function App() {
   const [directSamplingMode, setDirectSamplingMode] = useState<RtlDirectSamplingMode>('off');
   const [biasTeeEnabled, setBiasTeeEnabled] = useState(false);
   const [bookmarks, setBookmarks] = useState<FrequencyBookmark[]>([]);
+  const [dockVisible, setDockVisible] = useState(true);
+  const [dockPanels, setDockPanels] = useState<DockPanelId[]>(['overview', 'fft']);
+  const [fallbackGeoConfig, setFallbackGeoConfig] = useState<
+    Omit<GeoTrackerDockConfig, 'hasNode'>
+  >({
+    stationLat: -6.2088,
+    stationLon: 106.8456,
+    mapRangeKm: 250,
+    trackerMode: 'auto',
+  });
 
   // Auto RF Frequency Scanner
   const [scannerActive, setScannerActive] = useState(false);
@@ -1824,7 +1834,63 @@ export default function App() {
     handleChangeFreqHz,
   ]);
 
+  const handleToggleDockPanel = useCallback((panel: DockPanelId) => {
+    setDockPanels((prev) => {
+      if (prev.includes(panel)) {
+        if (prev.length <= 1) return prev;
+        return prev.filter((id) => id !== panel);
+      }
+      if (prev.length >= 2) {
+        return [prev[1], panel];
+      }
+      return [...prev, panel];
+    });
+  }, []);
+
+  const handleToggleGeoMapDock = useCallback(() => {
+    if (!dockVisible) {
+      setDockVisible(true);
+      setDockPanels((prev) => {
+        if (prev.includes('geomap')) return prev;
+        return prev.length >= 2 ? [prev[1], 'geomap'] : [...prev, 'geomap'];
+      });
+      return;
+    }
+    setDockPanels((prev) => {
+      if (prev.includes('geomap')) {
+        if (prev.length <= 1) return ['overview', 'fft'];
+        return prev.filter((id) => id !== 'geomap');
+      }
+      return prev.length >= 2 ? [prev[1], 'geomap'] : [...prev, 'geomap'];
+    });
+  }, [dockVisible]);
+
+  const handleUpdateGeoTrackerConfig = useCallback(
+    (patch: Partial<Omit<GeoTrackerDockConfig, 'hasNode'>>) => {
+      setFallbackGeoConfig((prev) => ({ ...prev, ...patch }));
+      setGraph((prev) => {
+        if (!prev.nodes.some((n) => n.kind === 'geo_map_tracker')) return prev;
+        return {
+          ...prev,
+          nodes: prev.nodes.map((n) =>
+            n.kind === 'geo_map_tracker' ? { ...n, params: { ...n.params, ...patch } } : n
+          ),
+        };
+      });
+    },
+    []
+  );
+
   const selectedNode = graph.nodes.find((n) => n.id === selectedNodeId) || null;
+  const geoMapNode = graph.nodes.find((n) => n.kind === 'geo_map_tracker');
+  const geoTrackerConfig: GeoTrackerDockConfig = {
+    stationLat: geoMapNode?.params.stationLat ?? fallbackGeoConfig.stationLat,
+    stationLon: geoMapNode?.params.stationLon ?? fallbackGeoConfig.stationLon,
+    mapRangeKm: geoMapNode?.params.mapRangeKm ?? fallbackGeoConfig.mapRangeKm,
+    trackerMode: geoMapNode?.params.trackerMode ?? fallbackGeoConfig.trackerMode,
+    hasNode: Boolean(geoMapNode),
+  };
+  const geoMapDocked = dockVisible && dockPanels.includes('geomap');
 
   return (
     <div className="w-screen h-screen flex flex-col bg-[#F1F5F9] text-[#0F172A] overflow-hidden">
@@ -1936,6 +2002,8 @@ export default function App() {
           onDeleteWire={handleDeleteWire}
           onZoomChange={setZoom}
           onPanChange={setPan}
+          geoMapDocked={geoMapDocked}
+          onToggleGeoMapDock={handleToggleGeoMapDock}
         />
 
         <BlockPropertiesDrawer
@@ -1988,6 +2056,13 @@ export default function App() {
         waterfallPalette={waterfallPalette}
         telemetryRef={telemetryRef}
         overviewRows={overviewRows}
+        activePanels={dockPanels}
+        dockVisible={dockVisible}
+        trackerState={trackerState}
+        geoTrackerConfig={geoTrackerConfig}
+        onTogglePanel={handleToggleDockPanel}
+        onSetDockVisible={setDockVisible}
+        onUpdateGeoTrackerConfig={handleUpdateGeoTrackerConfig}
         onRefreshOverview={() => {
           if (hardwareDiagnostics.connected) {
             updateLiveOverview(lastSnrRef.current, telemetryRef.current.rds);

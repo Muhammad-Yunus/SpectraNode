@@ -69,6 +69,8 @@ interface NodeGraphCanvasProps {
   onDeleteWire: (wireId: string) => void;
   onZoomChange: (zoom: number) => void;
   onPanChange: (pan: { x: number; y: number }) => void;
+  geoMapDocked?: boolean;
+  onToggleGeoMapDock?: () => void;
 }
 
 const BADGE_TONES: Record<DspWire['badgeTone'], string> = {
@@ -162,6 +164,8 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
   onDeleteWire,
   onZoomChange,
   onPanChange,
+  geoMapDocked = false,
+  onToggleGeoMapDock,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const worldRef = useRef<HTMLDivElement | null>(null);
@@ -678,6 +682,8 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
                 onStartWire={handleStartWire}
                 onCompleteWire={handleCompleteWire}
                 onDeleteNode={onDeleteNode}
+                geoMapDocked={geoMapDocked}
+                onToggleGeoMapDock={onToggleGeoMapDock}
               />
             );
           })}
