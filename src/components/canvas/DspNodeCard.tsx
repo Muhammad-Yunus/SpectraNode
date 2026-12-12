@@ -342,12 +342,22 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
   const stereo = node.params.stereoMode ?? true;
 
   const inputPortTop =
-    node.kind === 'dc_agc' ? '56%' : node.kind === 'freq_xlating_fir' ? '46%' : '46%';
+    node.kind === 'dc_agc'
+      ? '65%'
+      : node.kind === 'freq_xlating_fir'
+      ? '44%'
+      : node.kind === 'wbfm_demod' || node.kind === 'nfm_demod' || node.kind === 'am_demod'
+      ? '36%'
+      : node.kind === 'fft_waterfall'
+      ? '52%'
+      : '48%';
   const outputPortTop =
     node.kind === 'rtl_source'
-      ? '83%'
+      ? '89%'
+      : node.kind === 'dc_agc'
+      ? '65%'
       : node.kind === 'wbfm_demod' || node.kind === 'nfm_demod' || node.kind === 'am_demod'
-      ? '37%'
+      ? '36%'
       : node.kind === 'freq_xlating_fir'
       ? '91%'
       : '56%';
@@ -358,6 +368,7 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
 
   return (
     <div
+      data-node-card={node.id}
       onMouseDown={(e) => {
         e.stopPropagation();
         onSelect(node.id);
@@ -401,6 +412,7 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
           <button
             key={port.id}
             type="button"
+            data-port-anchor={`${node.id}:in:${port.id}`}
             title={
               wireActive && inputWireCompatibility?.reason
                 ? inputWireCompatibility.reason
@@ -415,7 +427,7 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
               top: inputPortTop,
               borderColor: wireActive ? (wireValid ? '#10B981' : '#EF4444') : theme.portColor,
             }}
-            className={`absolute -left-[6px] -translate-y-1/2 w-[11px] h-[11px] rounded-full border-[2px] transition-transform z-20 cursor-crosshair ${ringClass}`}
+            className={`absolute -left-[6.5px] -translate-y-1/2 w-[11px] h-[11px] rounded-full border-[2px] transition-transform z-20 cursor-crosshair ${ringClass}`}
           />
         );
       })}
@@ -424,13 +436,14 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
         <button
           key={port.id}
           type="button"
+          data-port-anchor={`${node.id}:out:${port.id}`}
           title={`Drag from ${port.label} (${port.signalType.toUpperCase()} Output) to wire`}
           onMouseDown={(e) => {
             e.stopPropagation();
             onStartWire(e, node.id, port.id);
           }}
           style={{ top: outputPortTop, backgroundColor: theme.portColor }}
-          className="absolute -right-[6px] -translate-y-1/2 w-[11px] h-[11px] rounded-full border-[2px] border-white shadow-xs hover:scale-125 transition-transform z-20 cursor-crosshair"
+          className="absolute -right-[6.5px] -translate-y-1/2 w-[11px] h-[11px] rounded-full border-[2px] border-white shadow-xs hover:scale-125 transition-transform z-20 cursor-crosshair"
         />
       ))}
 

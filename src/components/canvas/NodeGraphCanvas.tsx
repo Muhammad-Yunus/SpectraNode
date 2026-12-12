@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -67,10 +67,10 @@ const BADGE_TONES: Record<DspWire['badgeTone'], string> = {
 };
 
 const NODE_HEIGHT_EST: Record<DspNode['kind'], number> = {
-  rtl_source: 146,
+  rtl_source: 158,
   dc_agc: 86,
-  freq_xlating_fir: 256,
-  wbfm_demod: 162,
+  freq_xlating_fir: 244,
+  wbfm_demod: 164,
   nfm_demod: 158,
   am_demod: 156,
   audio_filter: 146,
@@ -84,14 +84,23 @@ const NODE_HEIGHT_EST: Record<DspNode['kind'], number> = {
 function getPortCoords(node: DspNode, direction: 'in' | 'out'): { x: number; y: number } {
   const h = NODE_HEIGHT_EST[node.kind] || 140;
   if (direction === 'in') {
-    const ratio = node.kind === 'dc_agc' ? 0.56 : 0.46;
+    const ratio =
+      node.kind === 'dc_agc'
+        ? 0.65
+        : node.kind === 'freq_xlating_fir'
+        ? 0.44
+        : node.kind === 'wbfm_demod' || node.kind === 'nfm_demod' || node.kind === 'am_demod'
+        ? 0.36
+        : 0.48;
     return { x: node.x, y: node.y + h * ratio };
   }
   const ratio =
     node.kind === 'rtl_source'
-      ? 0.83
+      ? 0.89
+      : node.kind === 'dc_agc'
+      ? 0.65
       : node.kind === 'wbfm_demod' || node.kind === 'nfm_demod' || node.kind === 'am_demod'
-      ? 0.37
+      ? 0.36
       : node.kind === 'freq_xlating_fir'
       ? 0.91
       : 0.56;
@@ -129,6 +138,8 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
   onPanChange,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const worldRef = useRef<HTMLDivElement | null>(null);
+  const [portCoords, setPortCoords] = useState<Record<string, { x: number; y: number }>>({});
   const [draggingNode, setDraggingNode] = useState<{
     id: string;
     startMouseX: number;
@@ -152,6 +163,66 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
   } | null>(null);
   const [wireErrorToast, setWireErrorToast] = useState<string | null>(null);
   const [dagPopoverOpen, setDagPopoverOpen] = useState(false);
+
+  const measurePorts = useCallback(() => {
+    const worldEl = worldRef.current;
+    if (!worldEl) return;
+    const worldRect = worldEl.getBoundingClientRect();
+    const portEls = worldEl.querySelectorAll<HTMLElement>('[data-port-anchor]');
+    const next: Record<string, { x: number; y: number }> = {};
+    portEls.forEach((el) => {
+      const key = el.dataset.portAnchor;
+      if (!key) return;
+      const r = el.getBoundingClientRect();
+      const pt = {
+        x: (r.left + r.width / 2 - worldRect.left) / zoom,
+        y: (r.top + r.height / 2 - worldRect.top) / zoom,
+      };
+      next[key] = pt;
+      const parts = key.split(':');
+      if (parts.length >= 2) {
+        next[`${parts[0]}:${parts[1]}`] = pt;
+      }
+    });
+    setPortCoords((prev) => {
+      const prevKeys = Object.keys(prev);
+      const nextKeys = Object.keys(next);
+      if (prevKeys.length === nextKeys.length) {
+        let same = true;
+        for (const k of nextKeys) {
+          const a = prev[k];
+          const b = next[k];
+          if (!a || Math.abs(a.x - b.x) > 0.25 || Math.abs(a.y - b.y) > 0.25) {
+            same = false;
+            break;
+          }
+        }
+        if (same) return prev;
+      }
+      return next;
+    });
+  }, [zoom]);
+
+  useLayoutEffect(() => {
+    measurePorts();
+  }, [measurePorts, nodes, wires, recordedBytes, rdsState]);
+
+  useEffect(() => {
+    const worldEl = worldRef.current;
+    window.addEventListener('resize', measurePorts);
+    if (!worldEl || typeof ResizeObserver === 'undefined') {
+      return () => window.removeEventListener('resize', measurePorts);
+    }
+    const ro = new ResizeObserver(() => {
+      measurePorts();
+    });
+    const cards = worldEl.querySelectorAll<HTMLElement>('[data-node-card]');
+    cards.forEach((card) => ro.observe(card));
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', measurePorts);
+    };
+  }, [measurePorts, nodes.length]);
 
   useEffect(() => {
     if (!wireErrorToast) return;
@@ -190,20 +261,29 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
     (e: React.MouseEvent, nodeId: string, portId: string) => {
       const node = nodes.find((n) => n.id === nodeId);
       if (!node) return;
-      const pt = getPortCoords(node, 'out');
+      const measured = portCoords[`${nodeId}:out:${portId}`];
+      let pt = measured ?? getPortCoords(node, 'out');
+      if (worldRef.current && e.currentTarget instanceof HTMLElement) {
+        const wr = worldRef.current.getBoundingClientRect();
+        const pr = e.currentTarget.getBoundingClientRect();
+        pt = {
+          x: (pr.left + pr.width / 2 - wr.left) / zoom,
+          y: (pr.top + pr.height / 2 - wr.top) / zoom,
+        };
+      }
       const rect = containerRef.current?.getBoundingClientRect();
       const curX = rect ? (e.clientX - rect.left - pan.x) / zoom : pt.x;
       const curY = rect ? (e.clientY - rect.top - pan.y) / zoom : pt.y;
       setWiringFrom({
         nodeId,
         portId,
-        startX: pt.x,
+        startX: pt.x + 5.5,
         startY: pt.y,
         curX,
         curY,
       });
     },
-    [nodes, pan.x, pan.y, zoom]
+    [nodes, portCoords, pan.x, pan.y, zoom]
   );
 
   const handleCompleteWire = useCallback(
@@ -332,6 +412,7 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
       }}
     >
       <div
+        ref={worldRef}
         style={{
           transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
           transformOrigin: '0 0',
@@ -342,23 +423,25 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
           <defs>
             <marker
               id="wire-arrow"
-              markerWidth="7"
-              markerHeight="7"
-              refX="6"
-              refY="3.5"
+              markerUnits="userSpaceOnUse"
+              markerWidth="9"
+              markerHeight="9"
+              refX="8.5"
+              refY="4.5"
               orient="auto"
             >
-              <path d="M0,0.8 L6,3.5 L0,6.2 Z" fill="#818CF8" />
+              <path d="M0.5,1.2 L8.5,4.5 L0.5,7.8 Z" fill="#818CF8" />
             </marker>
             <marker
               id="wire-arrow-err"
-              markerWidth="7"
-              markerHeight="7"
-              refX="6"
-              refY="3.5"
+              markerUnits="userSpaceOnUse"
+              markerWidth="9"
+              markerHeight="9"
+              refX="8.5"
+              refY="4.5"
               orient="auto"
             >
-              <path d="M0,0.8 L6,3.5 L0,6.2 Z" fill="#EF4444" />
+              <path d="M0.5,1.2 L8.5,4.5 L0.5,7.8 Z" fill="#EF4444" />
             </marker>
           </defs>
 
@@ -370,17 +453,28 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
             const isInvalid = dagAnalysis.invalidWireIds.has(wire.id);
             const wireIssue = dagAnalysis.issues.find((i) => i.wireId === wire.id);
 
-            const p1 = getPortCoords(src, 'out');
-            const p2 = getPortCoords(dst, 'in');
-            const dx = Math.max(48, Math.abs(p2.x - p1.x) * 0.52);
-            const pathD = `M ${p1.x} ${p1.y} C ${p1.x + dx} ${p1.y}, ${p2.x - dx} ${p2.y}, ${p2.x - 4} ${p2.y}`;
+            const srcCenter =
+              portCoords[`${src.id}:out:${wire.sourcePortId}`] ??
+              portCoords[`${src.id}:out`] ??
+              getPortCoords(src, 'out');
+            const dstCenter =
+              portCoords[`${dst.id}:in:${wire.targetPortId}`] ??
+              portCoords[`${dst.id}:in`] ??
+              getPortCoords(dst, 'in');
 
-            const cx1 = p1.x + dx;
-            const cy1 = p1.y;
-            const cx2 = p2.x - dx;
-            const cy2 = p2.y;
-            const midX = 0.125 * p1.x + 0.375 * cx1 + 0.375 * cx2 + 0.125 * p2.x;
-            const midY = 0.125 * p1.y + 0.375 * cy1 + 0.375 * cy2 + 0.125 * p2.y;
+            const startX = srcCenter.x + 5.5;
+            const startY = srcCenter.y;
+            const endX = dstCenter.x - 5.5;
+            const endY = dstCenter.y;
+            const dx = Math.max(44, Math.abs(endX - startX) * 0.5);
+            const pathD = `M ${startX} ${startY} C ${startX + dx} ${startY}, ${endX - dx} ${endY}, ${endX} ${endY}`;
+
+            const cx1 = startX + dx;
+            const cy1 = startY;
+            const cx2 = endX - dx;
+            const cy2 = endY;
+            const midX = 0.125 * startX + 0.375 * cx1 + 0.375 * cx2 + 0.125 * endX;
+            const midY = 0.125 * startY + 0.375 * cy1 + 0.375 * cy2 + 0.125 * endY;
 
             return (
               <g key={wire.id} className="group/wire">
