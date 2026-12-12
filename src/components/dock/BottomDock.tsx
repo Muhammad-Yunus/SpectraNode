@@ -2,15 +2,24 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AudioWaveform,
   BarChart2,
+  Box,
   ChevronDown,
   ChevronUp,
   ListFilter,
   Maximize2,
   RefreshCw,
+  RotateCcw,
   SlidersHorizontal,
   Usb,
   X,
 } from 'lucide-react';
+import {
+  DEFAULT_3D_CAMERA,
+  mapSpectrumColor,
+  renderBlended3dSpectrum,
+  Spectrum3dCamera,
+  SpectrumHistoryRing,
+} from '../../dsp/spectrum3dRenderer';
 import { SignalOverviewRow } from '../../types/dsp';
 
 interface BottomDockProps {
@@ -34,33 +43,7 @@ interface BottomDockProps {
 }
 
 function mapColor(t: number, palette: 'viridis' | 'plasma'): [number, number, number] {
-  const x = Math.max(0, Math.min(1, t));
-  if (palette === 'plasma') {
-    if (x < 0.33) {
-      const k = x / 0.33;
-      return [Math.round(13 + k * 110), Math.round(8 + k * 10), Math.round(135 + k * 45)];
-    }
-    if (x < 0.66) {
-      const k = (x - 0.33) / 0.33;
-      return [Math.round(123 + k * 105), Math.round(18 + k * 85), Math.round(180 - k * 90)];
-    }
-    const k = (x - 0.66) / 0.34;
-    return [Math.round(228 + k * 24), Math.round(103 + k * 145), Math.round(90 - k * 55)];
-  }
-  if (x < 0.25) {
-    const k = x / 0.25;
-    return [Math.round(18 + k * 20), Math.round(32 + k * 52), Math.round(68 + k * 86)];
-  }
-  if (x < 0.52) {
-    const k = (x - 0.25) / 0.27;
-    return [Math.round(38 - k * 12), Math.round(84 + k * 82), Math.round(154 + k * 8)];
-  }
-  if (x < 0.78) {
-    const k = (x - 0.52) / 0.26;
-    return [Math.round(26 + k * 168), Math.round(166 + k * 54), Math.round(162 - k * 105)];
-  }
-  const k = (x - 0.78) / 0.22;
-  return [Math.round(194 + k * 58), Math.round(220 + k * 25), Math.round(57 - k * 35)];
+  return mapSpectrumColor(t, palette);
 }
 
 export const BottomDock: React.FC<BottomDockProps> = ({
@@ -80,6 +63,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onChangeFftSmoothing,
   onChangeWaterfallPalette,
 }) => {
+  const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
+  const [camera3d, setCamera3d] = useState<Spectrum3dCamera>(DEFAULT_3D_CAMERA);
   const [showWaterfall, setShowWaterfall] = useState(true);
   const [showFftDbm, setShowFftDbm] = useState(true);
   const [spanMode, setSpanMode] = useState<'full' | '500k'>('full');
@@ -90,12 +75,31 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 
   const fftCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const waterfallCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const canvas3dRef = useRef<HTMLCanvasElement | null>(null);
   const fftSizeRef = useRef<{ w: number; h: number; dpr: number }>({ w: 640, h: 120, dpr: 1 });
+  const canvas3dSizeRef = useRef<{ w: number; h: number; dpr: number }>({ w: 640, h: 150, dpr: 1 });
   const smoothedFftRef = useRef<Float32Array>(new Float32Array(2048).fill(-105));
+  const history3dRef = useRef<SpectrumHistoryRing>(new SpectrumHistoryRing(42, 128));
+  const lastHistoryPushRef = useRef<number>(0);
+  const camera3dRef = useRef<Spectrum3dCamera>(camera3d);
+  const orbitDragRef = useRef<{
+    startX: number;
+    startY: number;
+    startYaw: number;
+    startPitch: number;
+  } | null>(null);
   const dragResizeRef = useRef<{ startY: number; startHeight: number } | null>(null);
+
+  useEffect(() => {
+    camera3dRef.current = camera3d;
+  }, [camera3d]);
 
   const activeSpanHz = spanMode === 'full' ? sampleRateHz : Math.min(sampleRateHz, 500000);
   const isExpanded = dockHeight > 260;
+
+  useEffect(() => {
+    history3dRef.current.clear();
+  }, [spanMode, sampleRateHz]);
 
   useEffect(() => {
     const closeSettings = () => setSettingsOpen(false);
@@ -105,6 +109,21 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 
   useEffect(() => {
     const handleWindowMouseMove = (e: MouseEvent) => {
+      if (orbitDragRef.current) {
+        const dx = e.clientX - orbitDragRef.current.startX;
+        const dy = e.clientY - orbitDragRef.current.startY;
+        const nextYaw = orbitDragRef.current.startYaw + dx * 0.0075;
+        const nextPitch = Math.max(
+          0.1,
+          Math.min(1.32, orbitDragRef.current.startPitch + dy * 0.0065)
+        );
+        setCamera3d((prev) => ({
+          ...prev,
+          yaw: nextYaw,
+          pitch: nextPitch,
+        }));
+        return;
+      }
       if (!dragResizeRef.current) return;
       const dy = dragResizeRef.current.startY - e.clientY;
       const maxH = Math.max(280, Math.min(560, window.innerHeight - 160));
@@ -112,6 +131,10 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       setDockHeight(Math.round(nextH));
     };
     const handleWindowMouseUp = () => {
+      if (orbitDragRef.current) {
+        orbitDragRef.current = null;
+        document.body.style.cursor = '';
+      }
       if (dragResizeRef.current) {
         dragResizeRef.current = null;
         document.body.style.cursor = '';
@@ -189,18 +212,38 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       }
     };
 
+    const sync3dSize = () => {
+      const c3d = canvas3dRef.current;
+      if (!c3d) return;
+      const rect = c3d.getBoundingClientRect();
+      if (rect.width < 10 || rect.height < 10) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const cssW = Math.round(rect.width);
+      const cssH = Math.round(rect.height);
+      const targetW = Math.round(cssW * dpr);
+      const targetH = Math.round(cssH * dpr);
+      if (c3d.width !== targetW || c3d.height !== targetH) {
+        c3d.width = targetW;
+        c3d.height = targetH;
+      }
+      canvas3dSizeRef.current = { w: cssW, h: cssH, dpr };
+    };
+
     syncFftSize();
     syncWaterfallSize();
+    sync3dSize();
 
     const ro = new ResizeObserver(() => {
       syncFftSize();
       syncWaterfallSize();
+      sync3dSize();
     });
     if (fftCanvasRef.current) ro.observe(fftCanvasRef.current);
     if (waterfallCanvasRef.current) ro.observe(waterfallCanvasRef.current);
+    if (canvas3dRef.current) ro.observe(canvas3dRef.current);
 
     return () => ro.disconnect();
-  }, [dockVisible, showFftDbm, showWaterfall, dockHeight]);
+  }, [dockVisible, viewMode, showFftDbm, showWaterfall, dockHeight]);
 
   useEffect(() => {
     if (!dockVisible) return;
@@ -217,16 +260,67 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       const alpha = 1 - fftSmoothing;
       if (!hardwareConnected) {
         smooth.fill(-105);
+        history3dRef.current.clear();
       } else if (isPlaying) {
         for (let i = 0; i < 2048; i++) {
           const v = raw[i];
           const prev = Number.isFinite(smooth[i]) ? smooth[i] : -105;
           smooth[i] = Number.isFinite(v) ? prev * fftSmoothing + v * alpha : prev;
         }
+        const now = performance.now();
+        if (now - lastHistoryPushRef.current >= 46) {
+          lastHistoryPushRef.current = now;
+          history3dRef.current.pushFromDbm(smooth, startBin, endBin, -100, 80);
+        }
+      }
+
+      const c3d = canvas3dRef.current;
+      if (viewMode === '3d' && c3d) {
+        const rectW = Math.round(c3d.clientWidth);
+        const rectH = Math.round(c3d.clientHeight);
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        if (
+          rectW > 10 &&
+          rectH > 10 &&
+          (c3d.width !== Math.round(rectW * dpr) ||
+            c3d.height !== Math.round(rectH * dpr))
+        ) {
+          c3d.width = Math.round(rectW * dpr);
+          c3d.height = Math.round(rectH * dpr);
+          canvas3dSizeRef.current = { w: rectW, h: rectH, dpr };
+        }
+        const ctx3d = c3d.getContext('2d');
+        if (ctx3d) {
+          const { w, h, dpr: activeDpr } = canvas3dSizeRef.current;
+          ctx3d.setTransform(activeDpr, 0, 0, activeDpr, 0, 0);
+          const cMhz = centerFreqHz / 1e6;
+          const spMhz = activeSpanHz / 1e6;
+          const labels3d = [
+            `${(cMhz - spMhz * 0.45).toFixed(2)}`,
+            `${(cMhz - spMhz * 0.22).toFixed(2)}`,
+            `${cMhz.toFixed(2)} MHz`,
+            `${(cMhz + spMhz * 0.22).toFixed(2)}`,
+            `${(cMhz + spMhz * 0.45).toFixed(2)}`,
+          ];
+          renderBlended3dSpectrum(ctx3d, w, h, history3dRef.current, {
+            palette: waterfallPalette,
+            camera: camera3dRef.current,
+            liveBins: smooth,
+            startBin,
+            endBin,
+            dbMin: -100,
+            dbSpan: 80,
+            liveActive: hardwareConnected,
+            standbyText: '3D Perspective Grid • Connect RTL-SDR to render terrain',
+            passbandCenterRatio: 0.5 + centerOffsetHz / activeSpanHz,
+            passbandWidthRatio: bandwidthHz / activeSpanHz,
+            xLabels: labels3d,
+          });
+        }
       }
 
       const fftCanvas = fftCanvasRef.current;
-      if (fftCanvas && showFftDbm) {
+      if (viewMode === '2d' && fftCanvas && showFftDbm) {
         // Guard against any sudden layout shift before ResizeObserver tick
         const rectW = Math.round(fftCanvas.clientWidth);
         const rectH = Math.round(fftCanvas.clientHeight);
@@ -320,7 +414,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       }
 
       const wfCanvas = waterfallCanvasRef.current;
-      if (wfCanvas && showWaterfall && hardwareConnected && isPlaying) {
+      if (viewMode === '2d' && wfCanvas && showWaterfall && hardwareConnected && isPlaying) {
         const wctx = wfCanvas.getContext('2d');
         if (wctx) {
           const w = wfCanvas.width;
@@ -358,12 +452,14 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, [
     dockVisible,
+    viewMode,
     isPlaying,
     hardwareConnected,
     showWaterfall,
     showFftDbm,
     fftSmoothing,
     waterfallPalette,
+    centerFreqHz,
     sampleRateHz,
     activeSpanHz,
     centerOffsetHz,
@@ -451,6 +547,32 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             </h2>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            <div className="h-[22px] p-[2px] rounded-[6px] bg-slate-100 border border-slate-200 flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => setViewMode('2d')}
+                className={`h-full px-1.5 rounded-[4px] text-[10px] font-semibold transition-colors cursor-pointer ${
+                  viewMode === '2d'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                2D
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('3d')}
+                className={`h-full px-1.5 rounded-[4px] text-[10px] font-semibold flex items-center gap-1 transition-colors cursor-pointer ${
+                  viewMode === '3d'
+                    ? 'bg-white text-indigo-700 shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Box size={10} />
+                <span>3D</span>
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={() => setSpanMode((m) => (m === 'full' ? '500k' : 'full'))}
@@ -462,30 +584,45 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 {spanMode === 'full' ? `Span ${(sampleRateHz / 1e6).toFixed(1)} MHz` : 'Span 500 kHz'}
               </span>
             </button>
-            <button
-              type="button"
-              onClick={() => setShowWaterfall((v) => !v)}
-              className={`h-[22px] px-2 rounded-[6px] border text-[10.5px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
-                showWaterfall
-                  ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
-                  : 'bg-white border-slate-200 text-slate-400'
-              }`}
-            >
-              <BarChart2 size={11} />
-              <span>Live Waterfall</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowFftDbm((v) => !v)}
-              className={`h-[22px] px-2 rounded-[6px] border text-[10.5px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
-                showFftDbm
-                  ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
-                  : 'bg-white border-slate-200 text-slate-400'
-              }`}
-            >
-              <AudioWaveform size={11} />
-              <span>FFT dBm</span>
-            </button>
+
+            {viewMode === '2d' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowWaterfall((v) => !v)}
+                  className={`h-[22px] px-2 rounded-[6px] border text-[10.5px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
+                    showWaterfall
+                      ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
+                      : 'bg-white border-slate-200 text-slate-400'
+                  }`}
+                >
+                  <BarChart2 size={11} />
+                  <span>Live Waterfall</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowFftDbm((v) => !v)}
+                  className={`h-[22px] px-2 rounded-[6px] border text-[10.5px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
+                    showFftDbm
+                      ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
+                      : 'bg-white border-slate-200 text-slate-400'
+                  }`}
+                >
+                  <AudioWaveform size={11} />
+                  <span>FFT dBm</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setCamera3d(DEFAULT_3D_CAMERA)}
+                title="Reset 3D Perspective Camera Angle"
+                className="h-[22px] px-2 rounded-[6px] border bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A] text-[10.5px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap hover:bg-slate-100 cursor-pointer"
+              >
+                <RotateCcw size={10} />
+                <span>Reset View</span>
+              </button>
+            )}
 
             {/* FFT & Waterfall Settings Popover Trigger */}
             <div className="relative" onClick={(e) => e.stopPropagation()}>
@@ -525,17 +662,24 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                         {smoothingPct}%
                       </span>
                     </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={85}
-                      value={smoothingPct}
-                      onChange={(e) => onChangeFftSmoothing(Number(e.target.value) / 100)}
-                      style={{
-                        background: `linear-gradient(to right, #6366F1 0%, #6366F1 ${smoothingFillPct}%, #E2E8F0 ${smoothingFillPct}%, #E2E8F0 100%)`,
-                      }}
-                      className="w-full dsp-slider-indigo"
-                    />
+                    <div className="relative h-5 flex items-center">
+                      <div className="w-full h-[5px] rounded-full bg-slate-200 overflow-hidden pointer-events-none">
+                        <div
+                          className="h-full bg-indigo-500 rounded-full"
+                          style={{ width: `${Math.max(0, Math.min(100, smoothingFillPct))}%` }}
+                        />
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={85}
+                        value={smoothingPct}
+                        onChange={(e) => onChangeFftSmoothing(Number(e.target.value) / 100)}
+                        className="absolute inset-0 w-full h-full dsp-slider-indigo opacity-100 bg-transparent!"
+                        style={{ background: 'transparent' }}
+                        aria-label="FFT EMA Smoothing"
+                      />
+                    </div>
                   </div>
 
                   <div>
@@ -605,39 +749,74 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             </div>
           )}
 
-          {showFftDbm && (
-            <div className="relative flex-[3] min-h-0 flex">
-              <div className="w-[38px] flex flex-col justify-between py-0.5 pr-1 text-right text-[9px] font-mono-tabular text-slate-400 shrink-0 select-none">
-                <span>-20</span>
-                <span>-60</span>
-                <span>-100</span>
-              </div>
-              <div className="relative flex-1 flex flex-col min-h-0 min-w-0">
-                <canvas
-                  ref={fftCanvasRef}
-                  onMouseMove={handleSpectrumHover}
-                  onMouseLeave={() => setHoverInfo(null)}
-                  onClick={handleSpectrumClick}
-                  title="Click any RF peak to tune center frequency"
-                  className="w-full flex-1 min-h-0 cursor-crosshair block"
-                />
-                <div className="flex items-center justify-between px-4 pt-0.5 text-[9.5px] font-mono-tabular text-slate-300 shrink-0">
-                  {xLabels.map((lbl, idx) => (
-                    <span key={idx}>{lbl}</span>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {showWaterfall && (
-            <div className="flex flex-[2] min-h-[44px] min-w-0">
-              <div className="w-[38px] shrink-0" />
+          {viewMode === '3d' ? (
+            <div className="relative flex-1 min-h-0 min-w-0">
               <canvas
-                ref={waterfallCanvasRef}
-                className="flex-1 h-full w-full min-w-0 rounded-[4px] block"
+                ref={canvas3dRef}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  orbitDragRef.current = {
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    startYaw: camera3dRef.current.yaw,
+                    startPitch: camera3dRef.current.pitch,
+                  };
+                  document.body.style.cursor = 'grabbing';
+                }}
+                onWheel={(e) => {
+                  e.preventDefault();
+                  const delta = e.deltaY > 0 ? -0.07 : 0.07;
+                  setCamera3d((prev) => ({
+                    ...prev,
+                    zoom: Math.max(0.65, Math.min(1.65, Number((prev.zoom + delta).toFixed(2)))),
+                  }));
+                }}
+                onDoubleClick={() => setCamera3d(DEFAULT_3D_CAMERA)}
+                title="Drag to rotate 3D perspective • Scroll to zoom • Double-click to reset"
+                className="w-full h-full block cursor-grab active:cursor-grabbing rounded-[4px]"
               />
+              <div className="absolute left-2 top-1.5 pointer-events-none px-1.5 py-0.5 rounded bg-slate-900/75 border border-slate-700/70 text-[9.5px] font-mono-tabular text-slate-300">
+                Az {Math.round((camera3d.yaw * 180) / Math.PI)}° · El{' '}
+                {Math.round((camera3d.pitch * 180) / Math.PI)}° · Drag to rotate
+              </div>
             </div>
+          ) : (
+            <>
+              {showFftDbm && (
+                <div className="relative flex-[3] min-h-0 flex">
+                  <div className="w-[38px] flex flex-col justify-between py-0.5 pr-1 text-right text-[9px] font-mono-tabular text-slate-400 shrink-0 select-none">
+                    <span>-20</span>
+                    <span>-60</span>
+                    <span>-100</span>
+                  </div>
+                  <div className="relative flex-1 flex flex-col min-h-0 min-w-0">
+                    <canvas
+                      ref={fftCanvasRef}
+                      onMouseMove={handleSpectrumHover}
+                      onMouseLeave={() => setHoverInfo(null)}
+                      onClick={handleSpectrumClick}
+                      title="Click any RF peak to tune center frequency"
+                      className="w-full flex-1 min-h-0 cursor-crosshair block"
+                    />
+                    <div className="flex items-center justify-between px-4 pt-0.5 text-[9.5px] font-mono-tabular text-slate-300 shrink-0">
+                      {xLabels.map((lbl, idx) => (
+                        <span key={idx}>{lbl}</span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {showWaterfall && (
+                <div className="flex flex-[2] min-h-[44px] min-w-0">
+                  <div className="w-[38px] shrink-0" />
+                  <canvas
+                    ref={waterfallCanvasRef}
+                    className="flex-1 h-full w-full min-w-0 rounded-[4px] block"
+                  />
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>

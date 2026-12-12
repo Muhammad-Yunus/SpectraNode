@@ -146,13 +146,13 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={() => setOpenMenu(openMenu === 'sr' ? null : 'sr')}
-            className="h-[32px] px-2.5 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] hover:bg-slate-100 text-[12px] font-medium text-[#0F172A] flex items-center gap-1.5 whitespace-nowrap font-mono-tabular"
+            className="h-[38px] px-3 rounded-[9px] bg-[#F8FAFC] border border-[#E2E8F0] hover:bg-slate-100 text-[12px] font-medium text-[#0F172A] flex items-center gap-1.5 whitespace-nowrap font-mono-tabular cursor-pointer"
           >
             <span>{srLabel}</span>
             <ChevronDown size={13} className="text-slate-500" />
           </button>
           {openMenu === 'sr' && (
-            <div className="absolute left-0 top-[36px] w-36 bg-white border border-[#E2E8F0] rounded-[10px] shadow-lg py-1 z-50">
+            <div className="absolute left-0 top-[42px] w-36 bg-white border border-[#E2E8F0] rounded-[10px] shadow-lg py-1 z-50">
               {SAMPLE_RATES.map((sr) => (
                 <button
                   key={sr.value}
@@ -179,13 +179,13 @@ export const TopBar: React.FC<TopBarProps> = ({
           <button
             type="button"
             onClick={() => setOpenMenu(openMenu === 'gain' ? null : 'gain')}
-            className="h-[32px] px-2.5 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] hover:bg-slate-100 text-[12px] font-medium text-[#0F172A] flex items-center gap-1.5 whitespace-nowrap font-mono-tabular"
+            className="h-[38px] px-3 rounded-[9px] bg-[#F8FAFC] border border-[#E2E8F0] hover:bg-slate-100 text-[12px] font-medium text-[#0F172A] flex items-center gap-1.5 whitespace-nowrap font-mono-tabular cursor-pointer"
           >
             <span>{gainLabel}</span>
             <ChevronDown size={13} className="text-slate-500" />
           </button>
           {openMenu === 'gain' && (
-            <div className="absolute left-0 top-[36px] w-32 max-h-60 overflow-y-auto dsp-scroll bg-white border border-[#E2E8F0] rounded-[10px] shadow-lg py-1 z-50">
+            <div className="absolute left-0 top-[42px] w-32 max-h-60 overflow-y-auto dsp-scroll bg-white border border-[#E2E8F0] rounded-[10px] shadow-lg py-1 z-50">
               <button
                 type="button"
                 onClick={() => {
@@ -227,9 +227,9 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             onClick={onPause}
             title="Pause Hardware IQ Stream"
-            className="h-[32px] px-2.5 rounded-[8px] border border-[#C7D2FE] bg-[#EEF2FF] hover:bg-[#E0E7FF] text-[#3730A3] flex items-center gap-1.5 text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+            className="h-[38px] px-3 rounded-[9px] border border-[#C7D2FE] bg-[#EEF2FF] hover:bg-[#E0E7FF] text-[#3730A3] flex items-center gap-1.5 text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
           >
-            <Pause size={12} className="fill-current" />
+            <Pause size={13} className="fill-current" />
             <span>Pause</span>
           </button>
         ) : (
@@ -237,9 +237,9 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             onClick={onPlay}
             title="Start Hardware IQ Stream"
-            className="h-[32px] px-2.5 rounded-[8px] border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 flex items-center gap-1.5 text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+            className="h-[38px] px-3 rounded-[9px] border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 flex items-center gap-1.5 text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
           >
-            <Play size={12} className="fill-current" />
+            <Play size={13} className="fill-current" />
             <span>Play</span>
           </button>
         )}

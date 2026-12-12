@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_GRAPH_CONFIG } from './data/defaultGraph';
+import { createPresetPipelineGraph, DEFAULT_GRAPH_CONFIG } from './data/defaultGraph';
 import { AUDIO_DEMOD_KINDS, analyzeDspDag, isPathPassingThroughKind } from './dsp/dagValidator';
 import { DspProcessor, DspRunParams } from './dsp/dspEngine';
 import { RtlSdrWebUsbDriver } from './hardware/rtlsdrWebUsb';
@@ -9,6 +9,7 @@ import {
   DspNodeParams,
   DspProject,
   DspWire,
+  GeoTrackerSnapshot,
   HardwareDiagnostics,
   PresetConfig,
   ProjectTemplateId,
@@ -58,6 +59,17 @@ const IDLE_RDS: RdsDecodedFrame = {
   locked: false,
   stereoPilot: false,
   crcValidBlocks: 0,
+};
+
+const IDLE_TRACKER: GeoTrackerSnapshot = {
+  mode: 'standby',
+  preambleHits: 0,
+  validFrames: 0,
+  carrierSnrDb: 0,
+  statusText: 'Standby — awaiting RF IQ stream',
+  aptLineCount: 0,
+  aptSyncLocked: false,
+  targets: [],
 };
 
 export default function App() {
@@ -115,10 +127,12 @@ export default function App() {
     fftDbm: dspRef.current.fftDbm,
     filteredFftDbm: dspRef.current.filteredFftDbm,
     audioFftDbm: dspRef.current.audioFftDbm,
+    aptScanline: dspRef.current.aptScanline,
     rds: IDLE_RDS,
   });
 
   const [rdsState, setRdsState] = useState<RdsDecodedFrame>(IDLE_RDS);
+  const [trackerState, setTrackerState] = useState<GeoTrackerSnapshot>(IDLE_TRACKER);
   const [recordedBytes, setRecordedBytes] = useState(0);
   const lastSnrRef = useRef(0);
 
@@ -191,6 +205,17 @@ export default function App() {
     ssbSideband: 'USB',
     samPllBwHz: 120,
     rdsConnected: true,
+    adsbEnabled: false,
+    adsbMinSnrDb: 6,
+    aisEnabled: false,
+    aisChannel: 'A_161.975',
+    noaaAptEnabled: false,
+    aptChannelMode: 'APT_AB',
+    geoTrackerConnected: false,
+    trackerMode: 'auto',
+    stationLat: -6.2088,
+    stationLon: 106.8456,
+    mapRangeKm: 250,
     notchConnected: false,
     notchFreqHz: 1000,
     notchQ: 18,
@@ -240,6 +265,12 @@ export default function App() {
     const squelchNode = findActive('squelch');
     const rdsNode = graph.nodes.find(
       (n) => n.kind === 'rds_decoder' && reachableFromSource.has(n.id)
+    );
+    const adsbNode = findActive('adsb_decoder');
+    const aisNode = findActive('ais_decoder');
+    const noaaAptNode = findActive('noaa_apt_decoder');
+    const geoMapNode = graph.nodes.find(
+      (n) => n.kind === 'geo_map_tracker' && reachableFromSource.has(n.id)
     );
     const audioNode = graph.nodes.find(
       (n) => n.kind === 'audio_sink' && reachableFromSource.has(n.id)
@@ -363,6 +394,17 @@ export default function App() {
       ssbSideband: activeDemodNode?.params.ssbSideband ?? 'USB',
       samPllBwHz: activeDemodNode?.params.samPllBwHz ?? 120,
       rdsConnected,
+      adsbEnabled: Boolean(adsbNode),
+      adsbMinSnrDb: adsbNode?.params.adsbMinSnrDb ?? 6,
+      aisEnabled: Boolean(aisNode),
+      aisChannel: aisNode?.params.aisChannel ?? 'A_161.975',
+      noaaAptEnabled: Boolean(noaaAptNode),
+      aptChannelMode: noaaAptNode?.params.aptChannelMode ?? 'APT_AB',
+      geoTrackerConnected: Boolean(geoMapNode),
+      trackerMode: geoMapNode?.params.trackerMode ?? 'auto',
+      stationLat: geoMapNode?.params.stationLat ?? -6.2088,
+      stationLon: geoMapNode?.params.stationLon ?? 106.8456,
+      mapRangeKm: geoMapNode?.params.mapRangeKm ?? 250,
       notchConnected,
       notchFreqHz: notchNode?.params.notchFreqHz ?? 1000,
       notchQ: notchNode?.params.notchQ ?? 18,
@@ -403,7 +445,7 @@ export default function App() {
   }, [graph, dagAnalysis, isPlaying, hardwareDiagnostics.connected, buildIdleOverview]);
 
   const updateLiveOverview = useCallback(
-    (snrDb: number, rds: RdsDecodedFrame) => {
+    (snrDb: number, rds: RdsDecodedFrame, tracker?: GeoTrackerSnapshot) => {
       const p = latestParamsRef.current;
       lastSnrRef.current = snrDb;
       const srcMhz = (p.centerFreqHz / 1e6).toFixed(3);
@@ -439,7 +481,9 @@ export default function App() {
           : 'WBFM';
 
       setRdsState(rds);
-      setOverviewRows([
+      if (tracker) setTrackerState(tracker);
+
+      const rows: SignalOverviewRow[] = [
         {
           id: 'row-source',
           nodeService: 'RTL-SDR Source',
@@ -462,7 +506,7 @@ export default function App() {
             ? 'DAG error — resolve cycle or incompatible link'
             : p.firConnected
             ? `BW ${(p.bandwidthHz / 1000).toFixed(0)} kHz • ${
-                rds.locked ? `RT: ${rds.rt}` : 'Searching 57 kHz RDS'
+                rds.locked ? `RT: ${rds.rt}` : 'Channel Selectivity Active'
               }`
             : 'Filter node unwired (wideband bypass)',
         },
@@ -498,7 +542,32 @@ export default function App() {
               : `Envelope AGC ${p.amAgcEnabled ? 'On' : 'Off'}`
             : `Audio Demodulator: Off (${p.deEmphasisUs}µs)`,
         },
-      ]);
+      ];
+
+      if (tracker && (p.adsbEnabled || p.aisEnabled || p.noaaAptEnabled || p.geoTrackerConnected)) {
+        rows.push({
+          id: 'row-telemetry',
+          nodeService: p.adsbEnabled
+            ? 'ADS-B 1090 Decoder'
+            : p.aisEnabled
+            ? 'AIS Marine Decoder'
+            : p.noaaAptEnabled
+            ? 'NOAA APT Decoder'
+            : 'Geo Map Tracker',
+          frequencyMhz: `${tunedMhz} MHz`,
+          modulation: p.adsbEnabled ? 'PPM' : p.aisEnabled ? 'GMSK' : 'APT',
+          snrDb: Number(snrDb.toFixed(1)),
+          status:
+            tracker.validFrames > 0 || tracker.aptSyncLocked
+              ? 'Locked'
+              : snrDb > 3
+              ? 'Demodulating'
+              : 'Weak',
+          metadata: tracker.statusText,
+        });
+      }
+
+      setOverviewRows(rows);
     },
     []
   );
@@ -511,6 +580,7 @@ export default function App() {
       setIsPlaying(false);
       dspRef.current?.clearTelemetry();
       setRdsState(IDLE_RDS);
+      setTrackerState(IDLE_TRACKER);
     });
 
     void usb
@@ -563,7 +633,7 @@ export default function App() {
         const now = performance.now();
         if (now - lastUiSync > 200) {
           lastUiSync = now;
-          updateLiveOverview(snap.snrDb, snap.rds);
+          updateLiveOverview(snap.snrDb, snap.rds, snap.tracker);
           setRecordedBytes(dsp.getRecordedByteCount());
           if (usb.isOpen()) {
             setHardwareDiagnostics(usb.getDiagnostics('connected'));
@@ -605,7 +675,7 @@ export default function App() {
         const now = performance.now();
         if (now - lastUiSync > 200) {
           lastUiSync = now;
-          updateLiveOverview(snap.snrDb, snap.rds);
+          updateLiveOverview(snap.snrDb, snap.rds, snap.tracker);
           setRecordedBytes(dsp.getRecordedByteCount());
         }
       }, 33);
@@ -635,6 +705,7 @@ export default function App() {
       dspRef.current?.clearRecordedCu8();
       setRecordedBytes(0);
       setRdsState(IDLE_RDS);
+      setTrackerState(IDLE_TRACKER);
 
       if (!usbDriverRef.current?.isOpen() && !cu8BufferRef.current) {
         setOverviewRows(buildIdleOverview(proj.graph));
@@ -919,6 +990,26 @@ export default function App() {
   };
 
   const handleSelectPreset = (preset: PresetConfig) => {
+    if (preset.pipelineTemplate) {
+      const templated = createPresetPipelineGraph(preset);
+      templated.rfGainDb = graph.rfGainDb;
+      setGraph(templated);
+      setSelectedNodeId(null);
+      dspRef.current?.rdsDecoder.reset();
+      dspRef.current?.resetTransientState();
+      setTrackerState(IDLE_TRACKER);
+      if (usbDriverRef.current?.isOpen()) {
+        void usbDriverRef.current
+          .resync(preset.centerFreqHz, preset.sampleRateHz, graph.rfGainDb, isPlaying)
+          .then(() => {
+            if (usbDriverRef.current?.isOpen()) {
+              setHardwareDiagnostics(usbDriverRef.current.getDiagnostics('connected'));
+            }
+          });
+      }
+      return;
+    }
+
     const bwLabel = `${Math.round(preset.bandwidthHz / 1000)} kHz`;
     const srLabel = `${(preset.sampleRateHz / 1e6).toFixed(
       preset.sampleRateHz === 2400000 || preset.sampleRateHz === 1800000 ? 1 : 3
@@ -936,56 +1027,73 @@ export default function App() {
         ? 'AM Demodulator'
         : 'WBFM Demodulator';
 
-    setGraph((prev) => ({
-      ...prev,
-      centerFreqHz: preset.centerFreqHz,
-      sampleRateHz: preset.sampleRateHz,
-      bandwidthHz: preset.bandwidthHz,
-      centerOffsetHz: 0,
-      nodes: prev.nodes.map((n) => {
-        if (n.kind === 'rtl_source') {
-          return {
-            ...n,
-            params: {
-              ...n.params,
-              centerFreqHz: preset.centerFreqHz,
-              sampleRateHz: preset.sampleRateHz,
-            },
-          };
-        }
-        if (n.kind === 'freq_xlating_fir') {
-          return {
-            ...n,
-            params: { ...n.params, bandwidthHz: preset.bandwidthHz, centerOffsetHz: 0 },
-          };
-        }
-        if (n.kind === 'wbfm_demod' || n.kind === 'nfm_demod' || n.kind === 'am_demod') {
-          return {
-            ...n,
-            kind: targetDemodKind,
-            title: targetDemodTitle,
-            category: targetDemodKind === 'wbfm_demod' ? 'source' : 'dsp',
-            params: {
-              ...n.params,
-              deEmphasisUs: preset.deEmphasisUs,
-              nfmDeviationHz: n.params.nfmDeviationHz ?? 5000,
-              amAgcEnabled: n.params.amAgcEnabled ?? true,
-            },
-          };
-        }
-        return n;
-      }),
-      wires: prev.wires.map((w) => {
-        if (w.id === 'wire-1') return { ...w, badgeText: srLabel };
-        if (w.id === 'wire-2' || w.id === 'wire-3' || w.id === 'wire-4') {
-          return { ...w, badgeText: bwLabel };
-        }
-        return w;
-      }),
-    }));
+    setGraph((prev) => {
+      const wasTelemetryGraph =
+        prev.nodes.some(
+          (n) =>
+            n.kind === 'adsb_decoder' ||
+            n.kind === 'ais_decoder' ||
+            n.kind === 'noaa_apt_decoder' ||
+            n.kind === 'geo_map_tracker'
+        ) ||
+        !prev.nodes.some(
+          (n) =>
+            n.kind === 'wbfm_demod' || n.kind === 'nfm_demod' || n.kind === 'am_demod'
+        );
+      const base = wasTelemetryGraph ? { ...cloneDefaultGraph(), rfGainDb: prev.rfGainDb } : prev;
+
+      return {
+        ...base,
+        centerFreqHz: preset.centerFreqHz,
+        sampleRateHz: preset.sampleRateHz,
+        bandwidthHz: preset.bandwidthHz,
+        centerOffsetHz: 0,
+        nodes: base.nodes.map((n) => {
+          if (n.kind === 'rtl_source') {
+            return {
+              ...n,
+              params: {
+                ...n.params,
+                centerFreqHz: preset.centerFreqHz,
+                sampleRateHz: preset.sampleRateHz,
+              },
+            };
+          }
+          if (n.kind === 'freq_xlating_fir') {
+            return {
+              ...n,
+              params: { ...n.params, bandwidthHz: preset.bandwidthHz, centerOffsetHz: 0 },
+            };
+          }
+          if (n.kind === 'wbfm_demod' || n.kind === 'nfm_demod' || n.kind === 'am_demod') {
+            return {
+              ...n,
+              kind: targetDemodKind,
+              title: targetDemodTitle,
+              category: targetDemodKind === 'wbfm_demod' ? 'source' : 'dsp',
+              params: {
+                ...n.params,
+                deEmphasisUs: preset.deEmphasisUs,
+                nfmDeviationHz: n.params.nfmDeviationHz ?? 5000,
+                amAgcEnabled: n.params.amAgcEnabled ?? true,
+              },
+            };
+          }
+          return n;
+        }),
+        wires: base.wires.map((w) => {
+          if (w.id === 'wire-1') return { ...w, badgeText: srLabel };
+          if (w.id === 'wire-2' || w.id === 'wire-3' || w.id === 'wire-4') {
+            return { ...w, badgeText: bwLabel };
+          }
+          return w;
+        }),
+      };
+    });
 
     dspRef.current?.rdsDecoder.reset();
     dspRef.current?.resetTransientState();
+    setTrackerState(IDLE_TRACKER);
     if (usbDriverRef.current?.isOpen()) {
       void usbDriverRef.current
         .resync(preset.centerFreqHz, preset.sampleRateHz, graph.rfGainDb, isPlaying)
@@ -1102,6 +1210,7 @@ export default function App() {
     cu8BufferRef.current = null;
     dspRef.current?.clearTelemetry();
     setRdsState(IDLE_RDS);
+    setTrackerState(IDLE_TRACKER);
     setHardwareDiagnostics((prev) => ({ ...prev, state: 'connecting', connected: false }));
 
     const diag = await usbDriverRef.current!.pairAndOpen(
@@ -1125,6 +1234,7 @@ export default function App() {
     cu8BufferRef.current = null;
     dspRef.current?.clearTelemetry();
     setRdsState(IDLE_RDS);
+    setTrackerState(IDLE_TRACKER);
     setHardwareDiagnostics(usbDriverRef.current!.getDiagnostics('disconnected'));
     setOverviewRows(buildIdleOverview(graph));
   };
@@ -1136,6 +1246,7 @@ export default function App() {
     const bytes = new Uint8Array(buf);
     if (bytes.length < 4096) return;
     dspRef.current?.clearTelemetry();
+    setTrackerState(IDLE_TRACKER);
     cu8BufferRef.current = { bytes, offset: 0, name: file.name };
     setHardwareDiagnostics({
       supported: RtlSdrWebUsbDriver.isWebUsbSupported(),
@@ -1309,6 +1420,7 @@ export default function App() {
           sampleRateHz={graph.sampleRateHz}
           bandwidthHz={graph.bandwidthHz}
           centerOffsetHz={graph.centerOffsetHz}
+          waterfallPalette={waterfallPalette}
           isPlaying={isPlaying}
           hardwareConnected={hardwareDiagnostics.connected}
           hardwareDiagnostics={hardwareDiagnostics}
@@ -1318,6 +1430,7 @@ export default function App() {
           onClearCu8={handleClearCu8}
           telemetryRef={telemetryRef}
           rdsState={rdsState}
+          trackerState={trackerState}
           onSelectNode={setSelectedNodeId}
           onMoveNode={handleMoveNode}
           onUpdateNodeParams={handleUpdateNodeParams}
@@ -1341,6 +1454,7 @@ export default function App() {
           centerOffsetHz={graph.centerOffsetHz}
           hardwareDiagnostics={hardwareDiagnostics}
           rdsState={rdsState}
+          trackerState={trackerState}
           lastSnrDb={lastSnrRef.current}
           recordedBytes={recordedBytes}
           onClose={() => setSelectedNodeId(null)}

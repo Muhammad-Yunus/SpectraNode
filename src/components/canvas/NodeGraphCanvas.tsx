@@ -14,6 +14,7 @@ import {
   DspNode,
   DspNodeParams,
   DspWire,
+  GeoTrackerSnapshot,
   HardwareDiagnostics,
   RdsDecodedFrame,
 } from '../../types/dsp';
@@ -31,6 +32,7 @@ interface NodeGraphCanvasProps {
   sampleRateHz: number;
   bandwidthHz: number;
   centerOffsetHz: number;
+  waterfallPalette?: 'viridis' | 'plasma';
   isPlaying: boolean;
   hardwareConnected: boolean;
   hardwareDiagnostics: HardwareDiagnostics;
@@ -46,9 +48,11 @@ interface NodeGraphCanvasProps {
     fftDbm: Float32Array;
     filteredFftDbm: Float32Array;
     audioFftDbm: Float32Array;
+    aptScanline: Uint8Array;
     rds: RdsDecodedFrame;
   }>;
   rdsState: RdsDecodedFrame;
+  trackerState: GeoTrackerSnapshot;
   onSelectNode: (id: string | null) => void;
   onMoveNode: (id: string, x: number, y: number) => void;
   onUpdateNodeParams: (id: string, patch: Partial<DspNodeParams>) => void;
@@ -80,6 +84,10 @@ const NODE_HEIGHT_EST: Partial<Record<DspNode['kind'], number>> = {
   fft_waterfall: 162,
   iq_recorder: 132,
   squelch: 100,
+  adsb_decoder: 136,
+  ais_decoder: 136,
+  noaa_apt_decoder: 164,
+  geo_map_tracker: 222,
 };
 
 function getPortCoords(node: DspNode, direction: 'in' | 'out'): { x: number; y: number } {
@@ -92,6 +100,8 @@ function getPortCoords(node: DspNode, direction: 'in' | 'out'): { x: number; y: 
         ? 0.44
         : node.kind === 'wbfm_demod' || node.kind === 'nfm_demod' || node.kind === 'am_demod'
         ? 0.36
+        : node.kind === 'fft_waterfall' || node.kind === 'geo_map_tracker'
+        ? 0.52
         : 0.48;
     return { x: node.x, y: node.y + h * ratio };
   }
@@ -119,6 +129,7 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
   sampleRateHz,
   bandwidthHz,
   centerOffsetHz,
+  waterfallPalette = 'viridis',
   isPlaying,
   hardwareConnected,
   hardwareDiagnostics,
@@ -128,6 +139,7 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
   onClearCu8,
   telemetryRef,
   rdsState,
+  trackerState,
   onSelectNode,
   onMoveNode,
   onUpdateNodeParams,
@@ -572,6 +584,7 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
                 bandwidthHz={bandwidthHz}
                 centerOffsetHz={centerOffsetHz}
                 fftSourceMode={fftSourceMode}
+                waterfallPalette={waterfallPalette}
                 isPlaying={isPlaying}
                 hardwareConnected={hardwareConnected}
                 hardwareDiagnostics={hardwareDiagnostics}
@@ -582,6 +595,7 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
                 onClearCu8={onClearCu8}
                 telemetryRef={telemetryRef}
                 rdsState={rdsState}
+                trackerState={trackerState}
                 onSelect={onSelectNode}
                 onDragStart={handleNodeDragStart}
                 onUpdateParams={onUpdateNodeParams}

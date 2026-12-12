@@ -72,6 +72,20 @@ const POLY_OUT: NodePort = {
   direction: 'out',
   signalType: 'iq',
 };
+const AUDIO_OR_IQ_IN: NodePort = {
+  id: 'sig-in',
+  label: 'Audio / IQ',
+  direction: 'in',
+  signalType: 'audio',
+  acceptsTypes: ['audio', 'iq'],
+};
+const ANY_SIG_IN: NodePort = {
+  id: 'sig-in',
+  label: 'Decoder / IQ',
+  direction: 'in',
+  signalType: 'data',
+  acceptsTypes: ['data', 'iq', 'audio'],
+};
 
 export const NODE_LIBRARY_CATALOG: NodeLibraryItem[] = [
   // --- RF & Mixer ---
@@ -721,8 +735,75 @@ export const NODE_LIBRARY_CATALOG: NodeLibraryItem[] = [
       lfsrPoly: 'G3RUH',
     }),
   },
+  {
+    kind: 'adsb_decoder',
+    category: 'decoder',
+    group: 'audio_fec',
+    title: 'ADS-B 1090 Decoder',
+    description: 'Mode-S 1090 MHz PPM preamble detector & CRC-24 ICAO frame parser.',
+    engineeringSummary:
+      'Detects 8 us 4-pulse Mode-S preambles in wideband 2+ MSPS IQ and verifies 24-bit CRC.',
+    ioSignature: 'IQ -> Targets',
+    createNode: makeNode('adsb_decoder', 'decoder', 'ADS-B 1090 Decoder', 222, [IQ_IN], [DATA_OUT], {
+      adsbMinSnrDb: 6,
+    }),
+  },
+  {
+    kind: 'ais_decoder',
+    category: 'decoder',
+    group: 'audio_fec',
+    title: 'AIS Ship Decoder',
+    description: '161.975 / 162.025 MHz 9600 bps GMSK HDLC vessel transponder decoder.',
+    engineeringSummary:
+      'Slices NRZI GMSK maritime bursts, checks 0x7E HDLC flags & CRC-16 for MMSI/lat/lon.',
+    ioSignature: 'IQ -> Vessels',
+    createNode: makeNode(
+      'ais_decoder',
+      'decoder',
+      'AIS Ship Decoder',
+      222,
+      [{ ...ANY_SIG_IN, label: 'IQ / NFM' }],
+      [DATA_OUT],
+      { aisChannel: 'A_161.975', symbolRateBaud: 9600 }
+    ),
+  },
+  {
+    kind: 'noaa_apt_decoder',
+    category: 'decoder',
+    group: 'audio_fec',
+    title: 'NOAA APT Decoder',
+    description: '137 MHz 2400 Hz AM subcarrier weather satellite scanline demodulator.',
+    engineeringSummary:
+      'Recovers 2400 Hz AM envelope & 1040 Hz sync pulses at 2 lines/sec for live APT imagery.',
+    ioSignature: 'Aud -> APT Img',
+    createNode: makeNode(
+      'noaa_apt_decoder',
+      'decoder',
+      'NOAA APT Decoder',
+      226,
+      [AUDIO_OR_IQ_IN],
+      [DATA_OUT],
+      { aptChannelMode: 'APT_AB' }
+    ),
+  },
 
   // --- Meters & Sinks ---
+  {
+    kind: 'geo_map_tracker',
+    category: 'sink',
+    group: 'scope_sink',
+    title: 'Geo Map & Radar Tracker',
+    description: 'Live radar range rings, coordinates & track map for ADS-B, AIS & NOAA.',
+    engineeringSummary:
+      'Plots decoded aircraft, vessels, and satellite telemetry around configurable station coordinates.',
+    ioSignature: 'Data -> Map',
+    createNode: makeNode('geo_map_tracker', 'sink', 'Geo Map & Radar Tracker', 256, [ANY_SIG_IN], [], {
+      trackerMode: 'auto',
+      stationLat: -6.2088,
+      stationLon: 106.8456,
+      mapRangeKm: 250,
+    }),
+  },
   {
     kind: 's_meter',
     category: 'sink',

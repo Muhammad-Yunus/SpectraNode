@@ -19,6 +19,7 @@ import {
   NodeLibraryGroup,
   RF_PRESETS,
 } from '../data/defaultGraph';
+import { NODE_GROUP_THEME, renderDspNodeIcon } from './nodeVisuals';
 import {
   DspNode,
   DspProject,
@@ -64,6 +65,9 @@ const PROJECT_TEMPLATES: Array<{ id: ProjectTemplateId; label: string; sub: stri
   { id: 'nfm_squelch', label: 'NFM + Squelch', sub: '162.4 MHz • Narrowband FM' },
   { id: 'airband_am', label: 'Airband AM', sub: '118.5 MHz • AM + Voice BPF' },
   { id: 'fft_monitor', label: 'Spectrum Tap', sub: '433.9 MHz • Wideband FFT' },
+  { id: 'noaa_apt', label: 'NOAA APT + Map', sub: '137.1 MHz • APT + Orbit Map' },
+  { id: 'ais_map', label: 'AIS Ship Radar', sub: '161.975 MHz • GMSK + Map' },
+  { id: 'adsb_map', label: 'ADS-B 1090 Map', sub: '1090 MHz • Radar + Map' },
 ];
 
 export const LeftRail: React.FC<LeftRailProps> = ({
@@ -183,18 +187,25 @@ export const LeftRail: React.FC<LeftRailProps> = ({
               <div className="flex flex-wrap gap-1 p-1 rounded-[8px] bg-slate-100">
                 {NODE_LIBRARY_GROUPS.map((grp) => {
                   const active = libGroup === grp.id;
+                  const gTheme = grp.id !== 'all' ? NODE_GROUP_THEME[grp.id] : null;
                   return (
                     <button
                       key={grp.id}
                       type="button"
                       onClick={() => setLibGroup(grp.id)}
-                      className={`px-2 py-1 rounded-[6px] text-[10.5px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      className={`px-2 py-1 rounded-[6px] text-[10.5px] font-medium transition-colors whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
                         active
                           ? 'bg-white text-slate-900 font-semibold shadow-xs'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      {grp.label}
+                      {gTheme && (
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: gTheme.dotColor }}
+                        />
+                      )}
+                      <span>{grp.label}</span>
                     </button>
                   );
                 })}
@@ -205,32 +216,59 @@ export const LeftRail: React.FC<LeftRailProps> = ({
               </div>
 
               <div className="space-y-1.5">
-                {filteredLibrary.map((item) => (
-                  <button
-                    key={item.kind}
-                    type="button"
-                    onClick={() => {
-                      const offset = Math.floor(Math.random() * 60);
-                      onSpawnNode(item.createNode(440 + offset, 120 + offset));
-                    }}
-                    className="w-full text-left p-2.5 rounded-[10px] border border-slate-200 hover:border-blue-300 hover:bg-blue-50/30 transition-colors group cursor-pointer"
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-[12px] font-semibold text-[#0F172A] truncate">
-                        {item.title}
-                      </span>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="text-[10px] font-mono-tabular text-slate-500">
-                          {item.ioSignature}
-                        </span>
-                        <Plus size={13} className="text-slate-400 group-hover:text-blue-600" />
+                {filteredLibrary.map((item) => {
+                  const gTheme = NODE_GROUP_THEME[item.group];
+                  return (
+                    <button
+                      key={item.kind}
+                      type="button"
+                      onClick={() => {
+                        const offset = Math.floor(Math.random() * 60);
+                        onSpawnNode(item.createNode(440 + offset, 120 + offset));
+                      }}
+                      style={{
+                        borderColor: gTheme.borderTint,
+                        borderLeftColor: gTheme.accentHex,
+                        borderLeftWidth: 3,
+                      }}
+                      className="w-full text-left p-2.5 rounded-[10px] border bg-white hover:bg-slate-50/80 transition-all group cursor-pointer"
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <div
+                          style={{
+                            backgroundColor: gTheme.bgTint,
+                            borderColor: gTheme.borderTint,
+                          }}
+                          className="w-7 h-7 rounded-[8px] border flex items-center justify-center shrink-0 mt-0.5"
+                        >
+                          {renderDspNodeIcon(item.kind, gTheme.accentHex, 14)}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="text-[12px] font-semibold text-[#0F172A] truncate">
+                              {item.title}
+                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <span
+                                style={{
+                                  backgroundColor: gTheme.badgeBg,
+                                  color: gTheme.badgeText,
+                                }}
+                                className="px-1.5 py-[1px] rounded text-[9.5px] font-mono-tabular font-semibold"
+                              >
+                                {item.ioSignature}
+                              </span>
+                              <Plus size={13} className="text-slate-400 group-hover:text-slate-800" />
+                            </div>
+                          </div>
+                          <p className="text-[10.5px] text-slate-500 mt-0.5 leading-snug">
+                            {item.description}
+                          </p>
+                        </div>
                       </div>
-                    </div>
-                    <p className="text-[10.5px] text-slate-500 mt-0.5 leading-snug">
-                      {item.description}
-                    </p>
-                  </button>
-                ))}
+                    </button>
+                  );
+                })}
                 {filteredLibrary.length === 0 && (
                   <div className="py-6 text-center text-[11.5px] text-slate-400">
                     No DSP blocks match "{libSearch}".
@@ -449,6 +487,9 @@ export const LeftRail: React.FC<LeftRailProps> = ({
 
           {activeTab === 'presets' && (
             <div className="space-y-2">
+              <div className="text-[10.5px] text-slate-400 px-0.5">
+                {RF_PRESETS.length} RF Presets · NOAA, AIS & ADS-B auto-load Map Tracker
+              </div>
               {RF_PRESETS.map((preset) => {
                 const modBadge =
                   preset.modulation === 'WBFM'
@@ -461,17 +502,24 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                     key={preset.id}
                     type="button"
                     onClick={() => onSelectPreset(preset)}
-                    className="w-full text-left p-2.5 rounded-[10px] border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/40 transition-colors"
+                    className="w-full text-left p-2.5 rounded-[10px] border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/40 transition-colors cursor-pointer"
                   >
                     <div className="flex items-center justify-between gap-1.5">
                       <span className="text-[12px] font-semibold text-[#0F172A] truncate">
                         {preset.name}
                       </span>
-                      <span
-                        className={`px-1.5 py-[1px] rounded border text-[9.5px] font-semibold shrink-0 ${modBadge}`}
-                      >
-                        {preset.modulation}
-                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {preset.pipelineTemplate && (
+                          <span className="px-1.5 py-[1px] rounded border bg-cyan-50 text-cyan-700 border-cyan-200 text-[9px] font-semibold">
+                            MAP
+                          </span>
+                        )}
+                        <span
+                          className={`px-1.5 py-[1px] rounded border text-[9.5px] font-semibold ${modBadge}`}
+                        >
+                          {preset.modulation}
+                        </span>
+                      </div>
                     </div>
                     <div className="text-[10.5px] text-slate-500 mt-0.5 leading-snug">
                       {preset.description}

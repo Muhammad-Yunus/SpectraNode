@@ -16,6 +16,7 @@ import {
   DspNode,
   DspNodeParams,
   DspWire,
+  GeoTrackerSnapshot,
   HardwareDiagnostics,
   RdsDecodedFrame,
 } from '../types/dsp';
@@ -33,6 +34,7 @@ interface BlockPropertiesDrawerProps {
   centerOffsetHz: number;
   hardwareDiagnostics: HardwareDiagnostics;
   rdsState: RdsDecodedFrame;
+  trackerState: GeoTrackerSnapshot;
   lastSnrDb: number;
   recordedBytes: number;
   onClose: () => void;
@@ -63,21 +65,35 @@ function ParamSlider({
   value: number;
   onChange: (val: number) => void;
 }) {
+  const span = Math.max(1e-9, max - min);
+  const clamped = Math.max(min, Math.min(max, value));
+  const pct = Math.max(0, Math.min(100, ((clamped - min) / span) * 100));
+
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-1">
       <div className="flex items-center justify-between text-[11.5px]">
         <span className="text-slate-600">{label}</span>
         <span className="font-mono-tabular font-semibold text-slate-900">{valueLabel}</span>
       </div>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
-        className="w-full dsp-slider-indigo"
-      />
+      <div className="relative h-5 flex items-center">
+        <div className="w-full h-[5px] rounded-full bg-slate-200 border border-slate-300/60 overflow-hidden pointer-events-none">
+          <div
+            className="h-full bg-indigo-500 rounded-full"
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+        <input
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={clamped}
+          onChange={(e) => onChange(Number(e.target.value))}
+          style={{ background: 'transparent' }}
+          className="absolute inset-0 w-full h-full dsp-slider-indigo bg-transparent!"
+          aria-label={label}
+        />
+      </div>
     </div>
   );
 }
@@ -132,6 +148,7 @@ export const BlockPropertiesDrawer: React.FC<BlockPropertiesDrawerProps> = ({
   centerOffsetHz,
   hardwareDiagnostics,
   rdsState,
+  trackerState,
   lastSnrDb,
   recordedBytes,
   onClose,
@@ -159,7 +176,8 @@ export const BlockPropertiesDrawer: React.FC<BlockPropertiesDrawerProps> = ({
     node.kind !== 'fft_waterfall' &&
     node.kind !== 'iq_recorder' &&
     node.kind !== 'rds_decoder' &&
-    node.kind !== 's_meter';
+    node.kind !== 's_meter' &&
+    node.kind !== 'geo_map_tracker';
 
   // Detect FFT source mode when inspecting fft_waterfall or spectrum_averaging
   let detectedFftMode: 'audio' | 'channel_iq' | 'rf_iq' = 'rf_iq';
@@ -1066,7 +1084,16 @@ export const BlockPropertiesDrawer: React.FC<BlockPropertiesDrawerProps> = ({
           )}
 
           {node.kind === 'fft_waterfall' && (
-            <div className="space-y-2 text-[11.5px]">
+            <div className="space-y-3 text-[11.5px]">
+              <SegmentedChoices
+                label="Display Perspective"
+                value={p.fftViewMode ?? '2d'}
+                onChange={(v) => update({ fftViewMode: v })}
+                options={[
+                  { label: '2D Split', value: '2d' },
+                  { label: '3D Blended', value: '3d' },
+                ]}
+              />
               <div className="flex items-center justify-between">
                 <span className="text-slate-600">Auto-Detected Signal</span>
                 <span className="font-mono-tabular font-semibold text-slate-900">
@@ -1147,6 +1174,175 @@ export const BlockPropertiesDrawer: React.FC<BlockPropertiesDrawerProps> = ({
                   {(recordedBytes / (1024 * 1024)).toFixed(2)} MB / 64 MB
                 </span>
               </div>
+            </div>
+          )}
+
+          {node.kind === 'adsb_decoder' && (
+            <div className="space-y-3 text-[11.5px]">
+              <ParamSlider
+                label="Mode-S Preamble SNR Gate"
+                valueLabel={`${p.adsbMinSnrDb ?? 6} dB`}
+                min={3}
+                max={18}
+                step={1}
+                value={p.adsbMinSnrDb ?? 6}
+                onChange={(v) => update({ adsbMinSnrDb: v })}
+              />
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600">8 µs Preamble Hits</span>
+                <span className="font-mono-tabular font-semibold text-slate-900">
+                  {trackerState.preambleHits}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600">CRC-24 Valid Frames</span>
+                <span className="font-mono-tabular font-semibold text-slate-900">
+                  {trackerState.validFrames}
+                </span>
+              </div>
+              <div className="p-2 rounded-[7px] bg-slate-900 text-sky-300 font-mono-tabular text-[11px]">
+                {trackerState.statusText}
+              </div>
+            </div>
+          )}
+
+          {node.kind === 'ais_decoder' && (
+            <div className="space-y-3 text-[11.5px]">
+              <SegmentedChoices
+                label="AIS Maritime Channel"
+                value={p.aisChannel ?? 'A_161.975'}
+                onChange={(v) => update({ aisChannel: v })}
+                options={[
+                  { label: 'Ch A (161.975)', value: 'A_161.975' },
+                  { label: 'Ch B (162.025)', value: 'B_162.025' },
+                ]}
+              />
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600">9600 GMSK Flags (0x7E)</span>
+                <span className="font-mono-tabular font-semibold text-slate-900">
+                  {trackerState.preambleHits}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600">CRC-16 Vessel Frames</span>
+                <span className="font-mono-tabular font-semibold text-slate-900">
+                  {trackerState.validFrames}
+                </span>
+              </div>
+              <div className="p-2 rounded-[7px] bg-slate-900 text-emerald-300 font-mono-tabular text-[11px]">
+                {trackerState.statusText}
+              </div>
+            </div>
+          )}
+
+          {node.kind === 'noaa_apt_decoder' && (
+            <div className="space-y-3 text-[11.5px]">
+              <SegmentedChoices
+                label="APT Image Channel"
+                value={p.aptChannelMode ?? 'APT_AB'}
+                onChange={(v) => update({ aptChannelMode: v })}
+                options={[
+                  { label: 'Dual A+B', value: 'APT_AB' },
+                  { label: 'Vis Ch A', value: 'CH_A' },
+                  { label: 'IR Ch B', value: 'CH_B' },
+                ]}
+              />
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600">2400 Hz Subcarrier Sync</span>
+                <span
+                  className={`font-mono-tabular font-semibold ${
+                    trackerState.aptSyncLocked ? 'text-emerald-700' : 'text-slate-700'
+                  }`}
+                >
+                  {trackerState.aptSyncLocked ? '1040 Hz Locked' : 'Scanning'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600">Decoded Scanlines</span>
+                <span className="font-mono-tabular font-semibold text-slate-900">
+                  {trackerState.aptLineCount} lines
+                </span>
+              </div>
+            </div>
+          )}
+
+          {node.kind === 'geo_map_tracker' && (
+            <div className="space-y-3 text-[11.5px]">
+              <SegmentedChoices
+                label="Tracking Overlay Mode"
+                value={p.trackerMode ?? 'auto'}
+                onChange={(v) => update({ trackerMode: v })}
+                options={[
+                  { label: 'Auto', value: 'auto' },
+                  { label: 'ADS-B', value: 'adsb' },
+                  { label: 'AIS', value: 'ais' },
+                  { label: 'NOAA', value: 'noaa' },
+                ]}
+              />
+              <ParamSlider
+                label="Radar Map Range"
+                valueLabel={`${p.mapRangeKm ?? 250} km`}
+                min={50}
+                max={1500}
+                step={50}
+                value={p.mapRangeKm ?? 250}
+                onChange={(v) => update({ mapRangeKm: v })}
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <span className="text-[11px] text-slate-500">Station Lat (°)</span>
+                  <input
+                    type="number"
+                    step={0.01}
+                    min={-85}
+                    max={85}
+                    value={p.stationLat ?? -6.2088}
+                    onChange={(e) =>
+                      update({ stationLat: Number(e.target.value) || -6.2088 })
+                    }
+                    className="w-full h-7 px-2 rounded-[6px] border border-slate-200 font-mono-tabular text-[11.5px] text-slate-900"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <span className="text-[11px] text-slate-500">Station Lon (°)</span>
+                  <input
+                    type="number"
+                    step={0.01}
+                    min={-180}
+                    max={180}
+                    value={p.stationLon ?? 106.8456}
+                    onChange={(e) =>
+                      update({ stationLon: Number(e.target.value) || 106.8456 })
+                    }
+                    className="w-full h-7 px-2 rounded-[6px] border border-slate-200 font-mono-tabular text-[11.5px] text-slate-900"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600">Active Tracked Objects</span>
+                <span className="font-mono-tabular font-semibold text-slate-900">
+                  {trackerState.targets.length}
+                </span>
+              </div>
+              {trackerState.targets.length > 0 ? (
+                <div className="space-y-1 max-h-[120px] overflow-y-auto dsp-scroll">
+                  {trackerState.targets.map((t) => (
+                    <div
+                      key={t.id}
+                      className="flex items-center justify-between px-2 py-1 rounded bg-slate-50 border border-slate-200 font-mono-tabular text-[10.5px]"
+                    >
+                      <span className="font-semibold text-slate-800">{t.label}</span>
+                      <span className="text-slate-500">
+                        {t.lat.toFixed(2)}, {t.lon.toFixed(2)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="p-2 rounded-[7px] bg-slate-900 text-cyan-300 font-mono-tabular text-[10.5px]">
+                  {trackerState.statusText}
+                </div>
+              )}
             </div>
           )}
         </div>

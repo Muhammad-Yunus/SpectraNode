@@ -17,6 +17,9 @@ const VALID_TEMPLATES = new Set<ProjectTemplateId>([
   'nfm_squelch',
   'airband_am',
   'fft_monitor',
+  'noaa_apt',
+  'ais_map',
+  'adsb_map',
 ]);
 
 function serializeProject(row: ProjectRow): DspProject {

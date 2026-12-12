@@ -50,6 +50,10 @@ export type DspNodeKind =
   | 'psk_qam_demod'
   | 'viterbi_fec'
   | 'descrambler_lfsr'
+  | 'adsb_decoder'
+  | 'ais_decoder'
+  | 'noaa_apt_decoder'
+  | 'geo_map_tracker'
   | 's_meter'
   | 'spectrum_averaging'
   | 'audio_sink'
@@ -127,9 +131,10 @@ export interface DspNodeParams {
   pskOrder?: 'BPSK' | 'QPSK' | '8PSK' | '16QAM';
   fecRate?: '1/2' | '2/3' | '3/4' | '7/8';
   lfsrPoly?: 'G3RUH' | 'CCITT_V35' | 'DVB';
-  // Meters & Averaging
+  // Meters & Averaging / Waterfall
   avgFrames?: number;
   sMeterHoldMs?: number;
+  fftViewMode?: '2d' | '3d';
   // Audio Sink
   volume?: number; // 0..100
   audioSampleRate?: number;
@@ -138,6 +143,14 @@ export interface DspNodeParams {
   squelchHysteresisDb?: number;
   // IQ Recorder (.cu8)
   recordingEnabled?: boolean;
+  // Geo Map & Radar Tracker / NOAA APT / AIS / ADS-B
+  trackerMode?: 'auto' | 'adsb' | 'ais' | 'noaa';
+  stationLat?: number;
+  stationLon?: number;
+  mapRangeKm?: number;
+  adsbMinSnrDb?: number;
+  aisChannel?: 'A_161.975' | 'B_162.025';
+  aptChannelMode?: 'APT_AB' | 'CH_A' | 'CH_B';
 }
 
 export interface DspNode {
@@ -229,6 +242,31 @@ export interface PresetConfig {
   modulation: 'WBFM' | 'NFM' | 'AM';
   deEmphasisUs: 75 | 50 | 0;
   description: string;
+  pipelineTemplate?: 'noaa_apt' | 'ais_map' | 'adsb_map';
+}
+
+export interface TrackerTarget {
+  id: string;
+  label: string;
+  kind: 'aircraft' | 'vessel' | 'satellite';
+  lat: number;
+  lon: number;
+  headingDeg: number;
+  speedKnots?: number;
+  altitudeFt?: number;
+  rssiDb: number;
+  lastSeenMs: number;
+}
+
+export interface GeoTrackerSnapshot {
+  mode: 'adsb' | 'ais' | 'noaa' | 'standby';
+  preambleHits: number;
+  validFrames: number;
+  carrierSnrDb: number;
+  statusText: string;
+  aptLineCount: number;
+  aptSyncLocked: boolean;
+  targets: TrackerTarget[];
 }
 
 export type DagValidationSeverity = 'ok' | 'warning' | 'error';
@@ -272,7 +310,14 @@ export interface DagAnalysisResult {
   activeDemodKind: DemodulatorNodeKind | null;
 }
 
-export type ProjectTemplateId = 'wbfm_rds' | 'nfm_squelch' | 'airband_am' | 'fft_monitor';
+export type ProjectTemplateId =
+  | 'wbfm_rds'
+  | 'nfm_squelch'
+  | 'airband_am'
+  | 'fft_monitor'
+  | 'noaa_apt'
+  | 'ais_map'
+  | 'adsb_map';
 
 export interface DspProject {
   id: string;

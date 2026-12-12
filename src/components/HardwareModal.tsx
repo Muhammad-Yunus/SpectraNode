@@ -55,7 +55,7 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[640px] max-h-[90vh] overflow-y-auto rounded-[16px] bg-white border border-[#E2E8F0] shadow-2xl overflow-hidden"
+        className="w-full max-w-[680px] max-h-[90vh] overflow-y-auto rounded-[16px] bg-white border border-[#E2E8F0] shadow-2xl overflow-hidden"
       >
         <div className="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between bg-[#F8FAFC]">
           <div className="flex items-center gap-2">
@@ -209,15 +209,15 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
             }}
           />
 
-          <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2 flex-wrap">
+          <div className="pt-3 border-t border-slate-200 flex items-center justify-between gap-2 overflow-x-auto">
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => cu8InputRef.current?.click()}
                 title="Stream a genuine 8-bit unsigned IQ file captured by rtl_sdr (.cu8)"
-                className="px-3.5 py-2 rounded-[9px] border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium text-[12px] inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="h-[34px] px-3 rounded-[9px] border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium text-[12px] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <FileAudio size={14} className="text-slate-500 shrink-0" />
+                <FileAudio size={13.5} className="text-slate-500 shrink-0" />
                 <span>Load .cu8 Capture</span>
               </button>
 
@@ -227,7 +227,7 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
                     type="button"
                     onClick={onReSync}
                     title="Reset DSP Buffers & Re-Sync RTL-SDR Tuner"
-                    className="px-3.5 py-2 rounded-[9px] border border-[#C7D2FE] bg-[#EEF2FF] hover:bg-[#E0E7FF] text-[#3730A3] font-semibold text-[12px] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="h-[34px] px-3 rounded-[9px] border border-[#C7D2FE] bg-[#EEF2FF] hover:bg-[#E0E7FF] text-[#3730A3] font-semibold text-[12px] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <RotateCcw size={13} className="shrink-0" />
                     <span>Re-Sync V3</span>
@@ -235,7 +235,7 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
                   <button
                     type="button"
                     onClick={onDisconnect}
-                    className="px-3.5 py-2 rounded-[9px] border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold text-[12px] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="h-[34px] px-3 rounded-[9px] border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold text-[12px] inline-flex items-center transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     Disconnect
                   </button>
@@ -247,9 +247,9 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
               type="button"
               onClick={onPairWebUsb}
               disabled={pairingBusy}
-              className="px-4 py-2 rounded-[9px] bg-[#2563EB] hover:bg-blue-700 disabled:opacity-60 text-white font-semibold text-[12px] inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ml-auto cursor-pointer"
+              className="h-[34px] px-3.5 rounded-[9px] bg-[#2563EB] hover:bg-blue-700 disabled:opacity-60 text-white font-semibold text-[12px] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Usb size={14} className="shrink-0" />
+              <Usb size={13.5} className="shrink-0" />
               <span>{pairingBusy ? 'Opening USB Chooser...' : 'Pair RTL-SDR via WebUSB'}</span>
             </button>
           </div>

@@ -1,28 +1,29 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  Activity,
   AlertCircle,
   AlertTriangle,
-  AudioWaveform,
-  Crosshair,
-  Disc,
   Download,
-  Headphones,
-  Radio,
-  SlidersHorizontal,
   Trash2,
   Usb,
   Volume2,
-  Waves,
   X,
 } from 'lucide-react';
 import {
   DagIssue,
   DspNode,
   DspNodeParams,
+  GeoTrackerSnapshot,
   HardwareDiagnostics,
   RdsDecodedFrame,
 } from '../../types/dsp';
+import {
+  DEFAULT_3D_CAMERA,
+  mapSpectrumColor,
+  renderBlended3dSpectrum,
+  Spectrum3dCamera,
+  SpectrumHistoryRing,
+} from '../../dsp/spectrum3dRenderer';
+import { renderDspNodeIcon } from '../nodeVisuals';
 
 interface DspNodeCardProps {
   node: DspNode;
@@ -33,6 +34,7 @@ interface DspNodeCardProps {
   bandwidthHz: number;
   centerOffsetHz: number;
   fftSourceMode?: 'audio' | 'channel_iq' | 'rf_iq';
+  waterfallPalette?: 'viridis' | 'plasma';
   isPlaying: boolean;
   hardwareConnected: boolean;
   hardwareDiagnostics: HardwareDiagnostics;
@@ -44,9 +46,11 @@ interface DspNodeCardProps {
     fftDbm: Float32Array;
     filteredFftDbm: Float32Array;
     audioFftDbm: Float32Array;
+    aptScanline: Uint8Array;
     rds: RdsDecodedFrame;
   }>;
   rdsState: RdsDecodedFrame;
+  trackerState: GeoTrackerSnapshot;
   dagIssues?: DagIssue[];
   inputWireCompatibility?: { active: boolean; valid: boolean; reason?: string };
   recordedBytes?: number;
@@ -96,80 +100,37 @@ const CATEGORY_STYLES: Record<
   },
 };
 
-function NodeHeaderIcon({ kind, color }: { kind: DspNode['kind']; color: string }) {
-  const props = { size: 14, strokeWidth: 2, color };
-  switch (kind) {
-    case 'rtl_source':
-      return <Usb {...props} />;
-    case 'dc_agc':
-    case 'dc_blocker':
-    case 'iq_balancer':
-      return <Crosshair {...props} />;
-    case 'freq_xlating_fir':
-    case 'ddc_mixer':
-    case 'duc_upconverter':
-    case 'pfb_channelizer':
-    case 's_meter':
-      return <Activity {...props} />;
-    case 'wbfm_demod':
-    case 'stereo_decoder':
-      return <Headphones {...props} />;
-    case 'nfm_demod':
-    case 'rds_decoder':
-    case 'ctcss_dcs_decoder':
-    case 'dtmf_decoder':
-    case 'fsk_msk_demod':
-    case 'psk_qam_demod':
-      return <Radio {...props} />;
-    case 'am_demod':
-    case 'sam_demod':
-    case 'ssb_weaver_demod':
-    case 'quadrature_demod':
-    case 'envelope_detector':
-    case 'nco_oscillator':
-    case 'cordic_rotator':
-    case 'bfo_oscillator':
-      return <Waves {...props} />;
-    case 'audio_filter':
-    case 'fm_deemphasis':
-    case 'digital_nr':
-    case 'wiener_nr':
-    case 'cw_peak_filter':
-    case 'vad_detector':
-    case 'audio_limiter':
-    case 'notch_filter':
-      return <SlidersHorizontal {...props} />;
-    case 'audio_sink':
-      return <Volume2 {...props} />;
-    case 'fft_waterfall':
-    case 'fft_ifft':
-    case 'zoom_fft':
-    case 'spectrum_averaging':
-      return <AudioWaveform {...props} />;
-    case 'iq_recorder':
-      return <Disc {...props} />;
-    default:
-      return <SlidersHorizontal {...props} />;
-  }
-}
-
-function viridisRgb(t: number): [number, number, number] {
-  const x = Math.max(0, Math.min(1, t));
-  if (x < 0.25) {
-    const k = x / 0.25;
-    return [Math.round(15 + k * 25), Math.round(23 + k * 48), Math.round(42 + k * 90)];
-  }
-  if (x < 0.5) {
-    const k = (x - 0.25) / 0.25;
-    return [Math.round(40 - k * 10), Math.round(71 + k * 85), Math.round(132 + k * 20)];
-  }
-  if (x < 0.78) {
-    const k = (x - 0.5) / 0.28;
-    return [Math.round(30 + k * 150), Math.round(156 + k * 55), Math.round(152 - k * 82)];
-  }
-  const k = (x - 0.78) / 0.22;
-  return [Math.round(180 + k * 70), Math.round(211 + k * 32), Math.round(70 - k * 38)];
-}
+const SIMPLIFIED_COASTLINES: Array<Array<[number, number]>> = [
+  // Sumatra & Java / Indonesian archipelago
+  [
+    [5.6, 95.3], [1.4, 102.5], [-2.5, 106.0], [-5.9, 105.9], [-6.1, 106.8], [-6.9, 110.4],
+    [-7.3, 112.8], [-8.4, 115.2], [-8.7, 116.5], [-8.2, 114.4], [-7.6, 108.6], [-6.7, 105.2],
+    [-3.8, 102.2], [1.2, 97.6], [5.6, 95.3],
+  ],
+  // Borneo / Kalimantan
+  [
+    [1.6, 109.2], [6.8, 116.8], [4.2, 118.6], [1.0, 118.9], [-3.2, 116.2], [-3.5, 111.8], [-1.0, 109.4], [1.6, 109.2],
+  ],
+  // Malay Peninsula & SE Asia mainland
+  [
+    [1.3, 103.8], [5.4, 100.3], [13.7, 100.5], [10.8, 106.7], [16.0, 108.2], [21.0, 107.4],
+    [14.0, 109.2], [8.5, 105.0], [3.1, 101.7], [1.3, 103.8],
+  ],
+  // Australia NW/NE
+  [
+    [-12.4, 130.8], [-11.0, 142.5], [-27.5, 153.0], [-33.9, 151.2], [-37.8, 144.9], [-31.9, 115.8], [-20.7, 116.8], [-12.4, 130.8],
+  ],
+  // Western Europe & UK
+  [
+    [36.1, -5.4], [43.5, -8.3], [48.4, -4.5], [51.9, 4.4], [54.3, 10.1], [57.7, 11.9],
+    [55.7, 12.6], [51.5, -0.1], [53.4, -3.0], [50.0, -5.5], [36.1, -5.4],
+  ],
+  // North America East / West outline
+  [
+    [25.8, -80.2], [35.2, -75.5], [40.7, -74.0], [45.5, -66.0], [49.0, -61.0],
+    [47.6, -122.3], [37.8, -122.4], [32.7, -117.2], [25.8, -80.2],
+  ],
+];
 
 export const DspNodeCard: React.FC<DspNodeCardProps> = ({
   node,
@@ -180,11 +141,13 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
   bandwidthHz,
   centerOffsetHz,
   fftSourceMode = 'rf_iq',
+  waterfallPalette = 'viridis',
   isPlaying,
   hardwareConnected,
   hardwareDiagnostics,
   telemetryRef,
   rdsState,
+  trackerState,
   dagIssues = [],
   inputWireCompatibility,
   recordedBytes = 0,
@@ -199,7 +162,75 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
 }) => {
   const theme = CATEGORY_STYLES[node.category];
   const scopeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const scope3dCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const waterfallCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const aptCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const trackerStateRef = useRef<GeoTrackerSnapshot>(trackerState);
+  const nodeParamsRef = useRef<DspNodeParams>(node.params);
+  const sweepAngleRef = useRef(0);
+  const history3dRef = useRef<SpectrumHistoryRing>(new SpectrumHistoryRing(28, 84));
+  const lastHistoryPushRef = useRef<number>(0);
+  const [camera3d, setCamera3d] = useState<Spectrum3dCamera>(DEFAULT_3D_CAMERA);
+  const camera3dRef = useRef<Spectrum3dCamera>(DEFAULT_3D_CAMERA);
+  const orbitDragRef = useRef<{
+    startX: number;
+    startY: number;
+    startYaw: number;
+    startPitch: number;
+  } | null>(null);
+  const rfVisualRef = useRef({
+    centerFreqHz,
+    sampleRateHz,
+    bandwidthHz,
+    centerOffsetHz,
+    waterfallPalette,
+  });
+
+  useEffect(() => {
+    camera3dRef.current = camera3d;
+  }, [camera3d]);
+
+  useEffect(() => {
+    rfVisualRef.current = {
+      centerFreqHz,
+      sampleRateHz,
+      bandwidthHz,
+      centerOffsetHz,
+      waterfallPalette,
+    };
+  }, [centerFreqHz, sampleRateHz, bandwidthHz, centerOffsetHz, waterfallPalette]);
+
+  useEffect(() => {
+    trackerStateRef.current = trackerState;
+  }, [trackerState]);
+
+  useEffect(() => {
+    nodeParamsRef.current = node.params;
+  }, [node.params]);
+
+  useEffect(() => {
+    if (node.kind !== 'fft_waterfall') return;
+    const handleWindowMove = (e: MouseEvent) => {
+      const drag = orbitDragRef.current;
+      if (!drag) return;
+      const dx = e.clientX - drag.startX;
+      const dy = e.clientY - drag.startY;
+      setCamera3d((prev) => ({
+        ...prev,
+        yaw: drag.startYaw + dx * 0.011,
+        pitch: Math.max(0.14, Math.min(1.22, drag.startPitch + dy * 0.009)),
+      }));
+    };
+    const handleWindowUp = () => {
+      orbitDragRef.current = null;
+    };
+    window.addEventListener('mousemove', handleWindowMove);
+    window.addEventListener('mouseup', handleWindowUp);
+    return () => {
+      window.removeEventListener('mousemove', handleWindowMove);
+      window.removeEventListener('mouseup', handleWindowUp);
+    };
+  }, [node.kind]);
 
   useEffect(() => {
     if (node.kind === 'fft_waterfall' && waterfallCanvasRef.current) {
@@ -209,7 +240,48 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
         wctx.fillRect(0, 0, waterfallCanvasRef.current.width, waterfallCanvasRef.current.height);
       }
     }
+    if (node.kind === 'fft_waterfall') {
+      history3dRef.current.clear();
+    }
+    if (node.kind === 'noaa_apt_decoder' && aptCanvasRef.current) {
+      const actx = aptCanvasRef.current.getContext('2d');
+      if (actx) {
+        actx.fillStyle = '#0F172A';
+        actx.fillRect(0, 0, aptCanvasRef.current.width, aptCanvasRef.current.height);
+      }
+    }
   }, [node.kind, fftSourceMode]);
+
+  useEffect(() => {
+    if (
+      node.kind !== 'noaa_apt_decoder' ||
+      !aptCanvasRef.current ||
+      !hardwareConnected ||
+      !isPlaying
+    ) {
+      return;
+    }
+    const canvas = aptCanvasRef.current;
+    const actx = canvas.getContext('2d');
+    if (!actx) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    actx.drawImage(canvas, 0, 0, w, h - 2, 0, 2, w, h - 2);
+    const line = telemetryRef.current.aptScanline;
+    const rowImg = actx.createImageData(w, 2);
+    for (let x = 0; x < w; x++) {
+      const srcIdx = Math.min(line.length - 1, Math.floor((x / w) * line.length));
+      const v = line[srcIdx];
+      for (let row = 0; row < 2; row++) {
+        const idx = (row * w + x) * 4;
+        rowImg.data[idx] = v;
+        rowImg.data[idx + 1] = v;
+        rowImg.data[idx + 2] = Math.min(255, Math.round(v * 1.04));
+        rowImg.data[idx + 3] = 255;
+      }
+    }
+    actx.putImageData(rowImg, 0, 0);
+  }, [node.kind, trackerState.aptLineCount, hardwareConnected, isPlaying, telemetryRef]);
 
   useEffect(() => {
     let rafId = 0;
@@ -233,7 +305,123 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
           ctx.lineTo(w, h / 2);
           ctx.stroke();
 
-          if (node.kind === 'freq_xlating_fir') {
+          if (node.kind === 'geo_map_tracker') {
+            ctx.fillStyle = '#0B1324';
+            ctx.fillRect(0, 0, w, h);
+
+            const p = nodeParamsRef.current;
+            const stLat = p.stationLat ?? -6.2088;
+            const stLon = p.stationLon ?? 106.8456;
+            const rangeKm = Math.max(50, p.mapRangeKm ?? 250);
+            const radiusPx = Math.min(w, h) * 0.43;
+            const cx = w * 0.5;
+            const cy = h * 0.5;
+            const cosLat = Math.max(0.2, Math.cos((stLat * Math.PI) / 180));
+
+            const project = (lat: number, lon: number): [number, number] => {
+              const dKmY = (lat - stLat) * 111.0;
+              const dKmX = (lon - stLon) * 111.0 * cosLat;
+              return [
+                cx + (dKmX / rangeKm) * radiusPx,
+                cy - (dKmY / rangeKm) * radiusPx,
+              ];
+            };
+
+            // Faint lat/lon graticule
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.08)';
+            ctx.lineWidth = 1;
+            for (let gx = 1; gx < 6; gx++) {
+              ctx.beginPath();
+              ctx.moveTo((w * gx) / 6, 0);
+              ctx.lineTo((w * gx) / 6, h);
+              ctx.stroke();
+            }
+            for (let gy = 1; gy < 4; gy++) {
+              ctx.beginPath();
+              ctx.moveTo(0, (h * gy) / 4);
+              ctx.lineTo(w, (h * gy) / 4);
+              ctx.stroke();
+            }
+
+            // Simplified coastline polygons
+            ctx.strokeStyle = 'rgba(52, 211, 153, 0.34)';
+            ctx.fillStyle = 'rgba(16, 185, 129, 0.09)';
+            ctx.lineWidth = 1;
+            for (const poly of SIMPLIFIED_COASTLINES) {
+              ctx.beginPath();
+              poly.forEach(([lat, lon], idx) => {
+                const [px, py] = project(lat, lon);
+                if (idx === 0) ctx.moveTo(px, py);
+                else ctx.lineTo(px, py);
+              });
+              ctx.fill();
+              ctx.stroke();
+            }
+
+            // Radar range rings (1/3, 2/3, 3/3)
+            ctx.setLineDash([2, 3]);
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+            for (const frac of [0.33, 0.66, 1.0]) {
+              ctx.beginPath();
+              ctx.arc(cx, cy, radiusPx * frac, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+            ctx.setLineDash([]);
+
+            // Compass ticks
+            ctx.fillStyle = 'rgba(148, 163, 184, 0.65)';
+            ctx.font = '600 8px "JetBrains Mono", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText('N', cx, cy - radiusPx - 3);
+            ctx.fillText('S', cx, cy + radiusPx + 8);
+            ctx.fillText('E', cx + radiusPx + 7, cy + 3);
+            ctx.fillText('W', cx - radiusPx - 7, cy + 3);
+
+            // Live radar sweep beam
+            if (hardwareConnected && isPlaying) {
+              sweepAngleRef.current = (sweepAngleRef.current + 0.035) % (Math.PI * 2);
+              const ang = sweepAngleRef.current;
+              ctx.beginPath();
+              ctx.moveTo(cx, cy);
+              ctx.lineTo(
+                cx + Math.cos(ang) * radiusPx,
+                cy + Math.sin(ang) * radiusPx
+              );
+              ctx.strokeStyle = 'rgba(34, 211, 238, 0.55)';
+              ctx.lineWidth = 1.4;
+              ctx.stroke();
+            }
+
+            // Station RX center beacon
+            ctx.fillStyle = '#38BDF8';
+            ctx.beginPath();
+            ctx.arc(cx, cy, 3, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+            ctx.beginPath();
+            ctx.arc(cx, cy, 6.5, 0, Math.PI * 2);
+            ctx.stroke();
+
+            // Plot real decoded targets
+            const snap = trackerStateRef.current;
+            for (const tgt of snap.targets) {
+              const [tx, ty] = project(tgt.lat, tgt.lon);
+              const clampedX = Math.max(8, Math.min(w - 8, tx));
+              const clampedY = Math.max(8, Math.min(h - 8, ty));
+              ctx.fillStyle =
+                tgt.kind === 'aircraft'
+                  ? '#FBBF24'
+                  : tgt.kind === 'vessel'
+                  ? '#34D399'
+                  : '#F472B6';
+              ctx.beginPath();
+              ctx.arc(clampedX, clampedY, 3.2, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.font = '600 8px "JetBrains Mono", monospace';
+              ctx.textAlign = 'left';
+              ctx.fillText(tgt.label, clampedX + 5, clampedY + 3);
+            }
+          } else if (node.kind === 'freq_xlating_fir') {
             ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
             for (let gx = 1; gx < 4; gx++) {
               ctx.beginPath();
@@ -356,47 +544,114 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
         hardwareConnected &&
         isPlaying
       ) {
-        const wf = waterfallCanvasRef.current;
-        const wctx = wf.getContext('2d');
-        if (wctx) {
-          const w = wf.width;
-          const h = wf.height;
-          wctx.drawImage(wf, 0, 0, w, h - 1, 0, 1, w, h - 1);
-          const fft =
-            fftSourceMode === 'audio'
-              ? telemetryRef.current.audioFftDbm
-              : fftSourceMode === 'channel_iq'
-              ? telemetryRef.current.filteredFftDbm
-              : telemetryRef.current.fftDbm;
-          const wfMin = fftSourceMode === 'audio' ? -88 : -95;
-          const wfSpan = fftSourceMode === 'audio' ? 76 : 72;
-          const rowImg = wctx.createImageData(w, 1);
-          const totalBins = fft.length;
-          for (let x = 0; x < w; x++) {
-            const b0 = Math.floor((x / w) * totalBins);
-            const b1 = Math.min(totalBins - 1, Math.max(b0, Math.floor(((x + 1) / w) * totalBins) - 1));
-            let db = fft[b0];
-            for (let b = b0 + 1; b <= b1; b++) {
-              if (fft[b] > db) db = fft[b];
+            const wf = waterfallCanvasRef.current;
+            const wctx = wf.getContext('2d');
+            if (wctx) {
+              const w = wf.width;
+              const h = wf.height;
+              wctx.drawImage(wf, 0, 0, w, h - 1, 0, 1, w, h - 1);
+              const fft =
+                fftSourceMode === 'audio'
+                  ? telemetryRef.current.audioFftDbm
+                  : fftSourceMode === 'channel_iq'
+                  ? telemetryRef.current.filteredFftDbm
+                  : telemetryRef.current.fftDbm;
+              const wfMin = fftSourceMode === 'audio' ? -88 : -95;
+              const wfSpan = fftSourceMode === 'audio' ? 76 : 72;
+              const rowImg = wctx.createImageData(w, 1);
+              const totalBins = fft.length;
+              for (let x = 0; x < w; x++) {
+                const b0 = Math.floor((x / w) * totalBins);
+                const b1 = Math.min(totalBins - 1, Math.max(b0, Math.floor(((x + 1) / w) * totalBins) - 1));
+                let db = fft[b0];
+                for (let b = b0 + 1; b <= b1; b++) {
+                  if (fft[b] > db) db = fft[b];
+                }
+                const norm = (db - wfMin) / wfSpan;
+                const [r, g, b] = mapSpectrumColor(norm, rfVisualRef.current.waterfallPalette);
+                const idx = x * 4;
+                rowImg.data[idx] = r;
+                rowImg.data[idx + 1] = g;
+                rowImg.data[idx + 2] = b;
+                rowImg.data[idx + 3] = 255;
+              }
+              wctx.putImageData(rowImg, 0, 0);
             }
-            const norm = (db - wfMin) / wfSpan;
-            const [r, g, b] = viridisRgb(norm);
-            const idx = x * 4;
-            rowImg.data[idx] = r;
-            rowImg.data[idx + 1] = g;
-            rowImg.data[idx + 2] = b;
-            rowImg.data[idx + 3] = 255;
           }
-          wctx.putImageData(rowImg, 0, 0);
-        }
-      }
 
-      rafId = requestAnimationFrame(renderScope);
-    };
+          if (node.kind === 'fft_waterfall') {
+            const fft =
+              fftSourceMode === 'audio'
+                ? telemetryRef.current.audioFftDbm
+                : fftSourceMode === 'channel_iq'
+                ? telemetryRef.current.filteredFftDbm
+                : telemetryRef.current.fftDbm;
+            const dbMin = fftSourceMode === 'audio' ? -95 : -100;
+            const dbSpan = fftSourceMode === 'audio' ? 85 : 80;
+            const now = performance.now();
+            if (hardwareConnected && isPlaying && now - lastHistoryPushRef.current >= 48) {
+              history3dRef.current.pushFromDbm(fft, 0, fft.length, dbMin, dbSpan);
+              lastHistoryPushRef.current = now;
+            }
+            const viewMode = nodeParamsRef.current.fftViewMode ?? '2d';
+            const canvas3d = scope3dCanvasRef.current;
+            if (viewMode === '3d' && canvas3d) {
+              const ctx3d = canvas3d.getContext('2d');
+              if (ctx3d) {
+                const {
+                  centerFreqHz: cf,
+                  sampleRateHz: sr,
+                  bandwidthHz: bw,
+                  centerOffsetHz: off,
+                  waterfallPalette: pal,
+                } = rfVisualRef.current;
+                const accentHex =
+                  fftSourceMode === 'audio'
+                    ? '#34D399'
+                    : fftSourceMode === 'channel_iq'
+                    ? '#A78BFA'
+                    : '#38BDF8';
+                const xLabels =
+                  fftSourceMode === 'audio'
+                    ? ['0', '12k', '24k']
+                    : fftSourceMode === 'channel_iq'
+                    ? ['-120k', '0', '+120k']
+                    : [
+                        ((cf - sr / 2) / 1e6).toFixed(1),
+                        (cf / 1e6).toFixed(1),
+                        ((cf + sr / 2) / 1e6).toFixed(1),
+                      ];
+                ctx3d.save();
+                ctx3d.setTransform(2, 0, 0, 2, 0, 0);
+                renderBlended3dSpectrum(ctx3d, 204, 102, history3dRef.current, {
+                  palette: pal,
+                  camera: camera3dRef.current,
+                  liveBins: fft,
+                  startBin: 0,
+                  endBin: fft.length,
+                  dbMin,
+                  dbSpan,
+                  liveActive: hardwareConnected && isPlaying,
+                  standbyText: hardwareConnected ? '3D PAUSED' : '3D NO IQ',
+                  compact: true,
+                  accentHex,
+                  passbandCenterRatio:
+                    fftSourceMode === 'rf_iq' ? 0.5 + off / Math.max(1, sr) : undefined,
+                  passbandWidthRatio:
+                    fftSourceMode === 'rf_iq' ? bw / Math.max(1, sr) : undefined,
+                  xLabels,
+                });
+                ctx3d.restore();
+              }
+            }
+          }
 
-    rafId = requestAnimationFrame(renderScope);
-    return () => cancelAnimationFrame(rafId);
-  }, [node.kind, isPlaying, hardwareConnected, centerOffsetHz, fftSourceMode, telemetryRef]);
+          rafId = requestAnimationFrame(renderScope);
+        };
+
+        rafId = requestAnimationFrame(renderScope);
+        return () => cancelAnimationFrame(rafId);
+      }, [node.kind, isPlaying, hardwareConnected, centerOffsetHz, fftSourceMode, telemetryRef]);
 
   const freqMhzStr = (centerFreqHz / 1e6).toFixed(3);
   const bwHzVal = node.params.bandwidthHz ?? bandwidthHz;
@@ -418,7 +673,7 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
       ? '44%'
       : node.kind === 'wbfm_demod' || node.kind === 'nfm_demod' || node.kind === 'am_demod'
       ? '36%'
-      : node.kind === 'fft_waterfall'
+      : node.kind === 'fft_waterfall' || node.kind === 'geo_map_tracker'
       ? '52%'
       : '48%';
   const outputPortTop =
@@ -522,7 +777,7 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
         className="flex items-center justify-between gap-1.5 rounded-[9px] px-2.5 py-1.5 mb-2.5"
       >
         <div className="flex items-center gap-1.5 min-w-0">
-          <NodeHeaderIcon kind={node.kind} color={theme.iconColor} />
+          {renderDspNodeIcon(node.kind, theme.iconColor, 14)}
           <span className="text-[12px] font-semibold text-[#0F172A] truncate tracking-[-0.01em]">
             {node.title}
           </span>
@@ -843,84 +1098,152 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
         </div>
       )}
 
-      {node.kind === 'fft_waterfall' && (
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between px-0.5 text-[10px]">
-            <span className="text-[#64748B]">Detected Signal</span>
-            <span
-              className={`px-1.5 py-[1px] rounded font-semibold font-mono-tabular border ${
-                fftSourceMode === 'audio'
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                  : fftSourceMode === 'channel_iq'
-                  ? 'bg-violet-50 text-violet-700 border-violet-200'
-                  : 'bg-sky-50 text-sky-700 border-sky-200'
-              }`}
+      {node.kind === 'fft_waterfall' && (() => {
+        const fftViewMode = node.params.fftViewMode ?? '2d';
+        return (
+          <div className="space-y-1.5">
+            <div
+              className="flex items-center justify-between gap-1 px-0.5 text-[10px]"
+              onMouseDown={(e) => e.stopPropagation()}
             >
-              {fftSourceMode === 'audio'
-                ? 'Audio 0–24 kHz'
-                : fftSourceMode === 'channel_iq'
-                ? 'Channel IQ ±120k'
-                : `RF ${(sampleRateHz / 1e6).toFixed(1)} MHz`}
-            </span>
-          </div>
-          <div className="bg-[#0F172A] rounded-[8px] p-1 border border-slate-800/80 space-y-1">
-            <canvas
-              ref={scopeCanvasRef}
-              width={204}
-              height={46}
-              className="w-full h-[46px] rounded-[4px] block"
-            />
-            <div className="flex items-center justify-between px-1 text-[8.5px] font-mono-tabular text-slate-400">
-              {fftSourceMode === 'audio' ? (
-                <>
-                  <span>0 Hz</span>
-                  <span>6k</span>
-                  <span>12k</span>
-                  <span>18k</span>
-                  <span>24k</span>
-                </>
-              ) : fftSourceMode === 'channel_iq' ? (
-                <>
-                  <span>-120k</span>
-                  <span>0</span>
-                  <span>+120k</span>
-                </>
+              <span
+                className={`px-1.5 py-[1px] rounded font-semibold font-mono-tabular border truncate ${
+                  fftSourceMode === 'audio'
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : fftSourceMode === 'channel_iq'
+                    ? 'bg-violet-50 text-violet-700 border-violet-200'
+                    : 'bg-sky-50 text-sky-700 border-sky-200'
+                }`}
+              >
+                {fftSourceMode === 'audio'
+                  ? 'Audio 0–24 kHz'
+                  : fftSourceMode === 'channel_iq'
+                  ? 'Channel IQ ±120k'
+                  : `RF ${(sampleRateHz / 1e6).toFixed(1)} MHz`}
+              </span>
+              <div className="inline-flex items-center rounded-[5px] bg-slate-100 border border-slate-200 p-[1px] shrink-0">
+                {(['2d', '3d'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => onUpdateParams(node.id, { fftViewMode: m })}
+                    className={`px-1.5 py-[1px] rounded-[4px] text-[9.5px] font-bold uppercase transition-colors cursor-pointer ${
+                      fftViewMode === m
+                        ? 'bg-white text-indigo-700 shadow-2xs'
+                        : 'text-slate-500 hover:text-slate-700'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="bg-[#0F172A] rounded-[8px] p-1 border border-slate-800/80 space-y-1">
+              {fftViewMode === '3d' ? (
+                <div className="relative">
+                  <canvas
+                    ref={scope3dCanvasRef}
+                    width={408}
+                    height={204}
+                    onMouseDown={(e) => {
+                      e.stopPropagation();
+                      onSelect(node.id);
+                      orbitDragRef.current = {
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        startYaw: camera3d.yaw,
+                        startPitch: camera3d.pitch,
+                      };
+                    }}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      setCamera3d(DEFAULT_3D_CAMERA);
+                    }}
+                    onWheel={(e) => {
+                      e.stopPropagation();
+                      const delta = e.deltaY > 0 ? -0.07 : 0.07;
+                      setCamera3d((prev) => ({
+                        ...prev,
+                        zoom: Math.max(0.7, Math.min(1.5, Number((prev.zoom + delta).toFixed(2)))),
+                      }));
+                    }}
+                    title="Drag to rotate 3D view · Scroll to zoom · Double-click to reset"
+                    className="w-full h-[102px] rounded-[4px] block cursor-grab active:cursor-grabbing"
+                  />
+                  <span className="pointer-events-none absolute right-1 top-1 px-1 py-0.25 rounded bg-slate-900/75 text-[8px] font-mono-tabular text-slate-300 border border-slate-700/70">
+                    3D · Drag
+                  </span>
+                </div>
               ) : (
                 <>
-                  <span>{((centerFreqHz - sampleRateHz / 2) / 1e6).toFixed(1)}</span>
-                  <span>{(centerFreqHz / 1e6).toFixed(1)} MHz</span>
-                  <span>{((centerFreqHz + sampleRateHz / 2) / 1e6).toFixed(1)}</span>
+                  <canvas
+                    ref={scopeCanvasRef}
+                    width={204}
+                    height={46}
+                    className="w-full h-[46px] rounded-[4px] block"
+                  />
+                  <div className="flex items-center justify-between px-1 text-[8.5px] font-mono-tabular text-slate-400">
+                    {fftSourceMode === 'audio' ? (
+                      <>
+                        <span>0 Hz</span>
+                        <span>6k</span>
+                        <span>12k</span>
+                        <span>18k</span>
+                        <span>24k</span>
+                      </>
+                    ) : fftSourceMode === 'channel_iq' ? (
+                      <>
+                        <span>-120k</span>
+                        <span>0</span>
+                        <span>+120k</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>{((centerFreqHz - sampleRateHz / 2) / 1e6).toFixed(1)}</span>
+                        <span>{(centerFreqHz / 1e6).toFixed(1)} MHz</span>
+                        <span>{((centerFreqHz + sampleRateHz / 2) / 1e6).toFixed(1)}</span>
+                      </>
+                    )}
+                  </div>
+                  <canvas
+                    ref={waterfallCanvasRef}
+                    width={204}
+                    height={46}
+                    className="w-full h-[46px] rounded-[4px] block"
+                  />
                 </>
               )}
             </div>
-            <canvas
-              ref={waterfallCanvasRef}
-              width={204}
-              height={46}
-              className="w-full h-[46px] rounded-[4px] block"
+          </div>
+        );
+      })()}
+
+      {node.kind === 'squelch' && (() => {
+        const thresh = node.params.thresholdDb ?? -48;
+        const threshPct = Math.max(0, Math.min(100, ((thresh + 95) / 80) * 100));
+        return (
+          <div className="space-y-1.5 text-[11px] px-0.5" onMouseDown={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <span className="text-[#64748B]">Threshold</span>
+              <span className="font-semibold font-mono-tabular text-[#0F172A]">
+                {thresh} dBm
+              </span>
+            </div>
+            <input
+              type="range"
+              min={-95}
+              max={-15}
+              value={thresh}
+              onChange={(e) => onUpdateParams(node.id, { thresholdDb: Number(e.target.value) })}
+              style={{
+                background: `linear-gradient(to right, #10B981 0%, #10B981 ${threshPct}%, #E2E8F0 ${threshPct}%, #E2E8F0 100%)`,
+              }}
+              className="dsp-slider-green w-full"
+              aria-label="Squelch Threshold dBm"
             />
           </div>
-        </div>
-      )}
-
-      {node.kind === 'squelch' && (
-        <div className="space-y-1.5 text-[11px] px-0.5" onMouseDown={(e) => e.stopPropagation()}>
-          <div className="flex items-center justify-between">
-            <span className="text-[#64748B]">Threshold</span>
-            <span className="font-semibold font-mono-tabular text-[#0F172A]">
-              {node.params.thresholdDb ?? -48} dBm
-            </span>
-          </div>
-          <input
-            type="range"
-            min={-95}
-            max={-15}
-            value={node.params.thresholdDb ?? -48}
-            onChange={(e) => onUpdateParams(node.id, { thresholdDb: Number(e.target.value) })}
-            className="dsp-slider-green w-full"
-          />
-        </div>
-      )}
+        );
+      })()}
 
       {node.kind === 'nfm_demod' && (
         <div className="space-y-2 text-[11px] px-0.5" onMouseDown={(e) => e.stopPropagation()}>
@@ -1055,6 +1378,15 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
               max={12}
               value={node.params.audioGainDb ?? 0}
               onChange={(e) => onUpdateParams(node.id, { audioGainDb: Number(e.target.value) })}
+              style={{
+                background: `linear-gradient(to right, #10B981 0%, #10B981 ${Math.max(
+                  0,
+                  Math.min(100, (((node.params.audioGainDb ?? 0) + 12) / 24) * 100)
+                )}%, #E2E8F0 ${Math.max(
+                  0,
+                  Math.min(100, (((node.params.audioGainDb ?? 0) + 12) / 24) * 100)
+                )}%, #E2E8F0 100%)`,
+              }}
               className="dsp-slider-green flex-1 min-w-0"
               aria-label="Audio Filter Gain dB"
             />
@@ -1148,6 +1480,78 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
         </div>
       )}
 
+      {node.kind === 'adsb_decoder' && (
+        <div className="space-y-1.5 text-[10.5px] px-0.5">
+          <div className="bg-[#0F172A] rounded-[7px] px-2 py-1.5 font-mono-tabular text-slate-100 border border-slate-800/80 flex items-center justify-between">
+            <span>1090 MHz PPM</span>
+            <span className="text-amber-300 font-semibold">
+              {trackerState.mode === 'adsb' ? `${trackerState.validFrames} CRC` : 'Standby'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between text-[#475569]">
+            <span>Preambles / Targets</span>
+            <span className="font-mono-tabular font-semibold text-[#0F172A]">
+              {trackerState.preambleHits} / {trackerState.targets.filter((t) => t.kind === 'aircraft').length}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {node.kind === 'ais_decoder' && (
+        <div className="space-y-1.5 text-[10.5px] px-0.5">
+          <div className="bg-[#0F172A] rounded-[7px] px-2 py-1.5 font-mono-tabular text-slate-100 border border-slate-800/80 flex items-center justify-between">
+            <span>{node.params.aisChannel === 'B_162.025' ? 'Ch B 162.025' : 'Ch A 161.975'}</span>
+            <span className="text-emerald-300 font-semibold">
+              {trackerState.mode === 'ais' ? `${trackerState.validFrames} AIS` : 'Standby'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between text-[#475569]">
+            <span>HDLC 0x7E / Vessels</span>
+            <span className="font-mono-tabular font-semibold text-[#0F172A]">
+              {trackerState.preambleHits} / {trackerState.targets.filter((t) => t.kind === 'vessel').length}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {node.kind === 'noaa_apt_decoder' && (
+        <div className="space-y-1.5 text-[10.5px] px-0.5">
+          <div className="relative rounded-[7px] overflow-hidden border border-slate-800/80 bg-[#0F172A]">
+            <canvas ref={aptCanvasRef} width={206} height={64} className="w-full h-[64px] block" />
+            {(!hardwareConnected || !isPlaying) && (
+              <span className="absolute inset-0 flex items-center justify-center text-[9px] font-mono-tabular text-slate-400">
+                2400 Hz APT · {hardwareConnected ? 'PAUSED' : 'NO IQ'}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center justify-between text-[#475569]">
+            <span>{node.params.aptChannelMode ?? 'APT_AB'}</span>
+            <span className="font-mono-tabular font-semibold text-[#0F172A]">
+              {trackerState.aptSyncLocked ? 'SYNC' : 'SCAN'} · {trackerState.aptLineCount}L
+            </span>
+          </div>
+        </div>
+      )}
+
+      {node.kind === 'geo_map_tracker' && (
+        <div className="space-y-1.5 text-[10.5px] px-0.5">
+          <div className="relative rounded-[8px] overflow-hidden border border-slate-800/80 bg-[#0B1324]">
+            <canvas ref={scopeCanvasRef} width={236} height={134} className="w-full h-[134px] block" />
+            <span className="absolute left-1.5 top-1 px-1.5 py-0.5 rounded bg-slate-900/80 text-[8.5px] font-mono-tabular text-cyan-300 border border-cyan-500/25">
+              R {(node.params.mapRangeKm ?? 250).toFixed(0)} km
+            </span>
+            <span className="absolute right-1.5 top-1 px-1.5 py-0.5 rounded bg-slate-900/80 text-[8.5px] font-mono-tabular text-slate-200 border border-slate-700/80">
+              {trackerState.targets.length} tgt
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2 text-[10px]">
+            <span className="truncate text-[#475569] font-mono-tabular" title={trackerState.statusText}>
+              {trackerState.statusText}
+            </span>
+          </div>
+        </div>
+      )}
+
       {node.kind !== 'rtl_source' &&
         node.kind !== 'dc_agc' &&
         node.kind !== 'freq_xlating_fir' &&
@@ -1160,6 +1564,10 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
         node.kind !== 'envelope_detector' &&
         node.kind !== 'audio_filter' &&
         node.kind !== 'rds_decoder' &&
+        node.kind !== 'adsb_decoder' &&
+        node.kind !== 'ais_decoder' &&
+        node.kind !== 'noaa_apt_decoder' &&
+        node.kind !== 'geo_map_tracker' &&
         node.kind !== 'audio_sink' &&
         node.kind !== 'fft_waterfall' &&
         node.kind !== 'squelch' &&

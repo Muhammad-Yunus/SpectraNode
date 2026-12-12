@@ -205,6 +205,17 @@ export const RF_PRESETS: PresetConfig[] = [
     description: 'Wideband FM Stereo (75µs Americas) + 57 kHz RDS',
   },
   {
+    id: 'fm-jakarta-963',
+    name: 'FM RRI Pro / Metro (96.3 MHz)',
+    bandLabel: 'FM Band',
+    centerFreqHz: 96300000,
+    sampleRateHz: 2400000,
+    bandwidthHz: 150000,
+    modulation: 'WBFM',
+    deEmphasisUs: 50,
+    description: 'Regional FM Broadcast Stereo + 57 kHz RDS Subcarrier',
+  },
+  {
     id: 'fm-dx-885',
     name: 'FM Narrow / DX (88.5 MHz)',
     bandLabel: 'FM Band',
@@ -227,6 +238,17 @@ export const RF_PRESETS: PresetConfig[] = [
     description: 'VHF Aeronautical ATC Tower Voice (AM Envelope)',
   },
   {
+    id: 'airband-approach',
+    name: 'Airband Approach (119.100 MHz)',
+    bandLabel: 'Airband AM',
+    centerFreqHz: 119100000,
+    sampleRateHz: 1800000,
+    bandwidthHz: 12500,
+    modulation: 'AM',
+    deEmphasisUs: 0,
+    description: 'Terminal Radar Approach Control (TRACON) Voice AM',
+  },
+  {
     id: 'airband-guard',
     name: 'Airband Guard (121.500 MHz)',
     bandLabel: 'Airband AM',
@@ -238,6 +260,17 @@ export const RF_PRESETS: PresetConfig[] = [
     description: 'International Aeronautical Emergency Channel (AM)',
   },
   {
+    id: 'airband-ground',
+    name: 'Airband Ground (121.900 MHz)',
+    bandLabel: 'Airband AM',
+    centerFreqHz: 121900000,
+    sampleRateHz: 1800000,
+    bandwidthHz: 12500,
+    modulation: 'AM',
+    deEmphasisUs: 0,
+    description: 'Airport Taxiway & Ground Movement Control (AM)',
+  },
+  {
     id: 'airband-atis',
     name: 'Airband ATIS (127.800 MHz)',
     bandLabel: 'Airband AM',
@@ -247,6 +280,87 @@ export const RF_PRESETS: PresetConfig[] = [
     modulation: 'AM',
     deEmphasisUs: 0,
     description: 'Continuous Airport Weather & Runway Broadcast (AM)',
+  },
+  {
+    id: 'airband-acars',
+    name: 'Airband ACARS (131.550 MHz)',
+    bandLabel: 'Airband AM',
+    centerFreqHz: 131550000,
+    sampleRateHz: 1800000,
+    bandwidthHz: 25000,
+    modulation: 'AM',
+    deEmphasisUs: 0,
+    description: 'VHF Aircraft 2400-baud MSK ACARS Datalink Bursts',
+  },
+  {
+    id: 'noaa-15-apt',
+    name: 'NOAA-15 APT + Map (137.620 MHz)',
+    bandLabel: 'NOAA APT',
+    centerFreqHz: 137620000,
+    sampleRateHz: 1024000,
+    bandwidthHz: 40000,
+    modulation: 'NFM',
+    deEmphasisUs: 0,
+    description: 'Polar Weather Sat 2400 Hz APT Scanlines + Geo Track Map',
+    pipelineTemplate: 'noaa_apt',
+  },
+  {
+    id: 'noaa-18-apt',
+    name: 'NOAA-18 APT + Map (137.9125 MHz)',
+    bandLabel: 'NOAA APT',
+    centerFreqHz: 137912500,
+    sampleRateHz: 1024000,
+    bandwidthHz: 40000,
+    modulation: 'NFM',
+    deEmphasisUs: 0,
+    description: 'NOAA-18 APT Telemetry Decoder + Live Satellite Map Tracker',
+    pipelineTemplate: 'noaa_apt',
+  },
+  {
+    id: 'noaa-19-apt',
+    name: 'NOAA-19 APT + Map (137.100 MHz)',
+    bandLabel: 'NOAA APT',
+    centerFreqHz: 137100000,
+    sampleRateHz: 1024000,
+    bandwidthHz: 40000,
+    modulation: 'NFM',
+    deEmphasisUs: 0,
+    description: 'NOAA-19 APT Weather Satellite Imagery + Geo Pass Tracker',
+    pipelineTemplate: 'noaa_apt',
+  },
+  {
+    id: 'meteor-m2-lrpt',
+    name: 'METEOR-M2 Sat + Map (137.900 MHz)',
+    bandLabel: 'NOAA APT',
+    centerFreqHz: 137900000,
+    sampleRateHz: 1024000,
+    bandwidthHz: 120000,
+    modulation: 'NFM',
+    deEmphasisUs: 0,
+    description: '72 kbps QPSK Weather Sat Downlink + Orbital Map Tracker',
+    pipelineTemplate: 'noaa_apt',
+  },
+  {
+    id: 'aprs-vhf',
+    name: 'APRS VHF Packet (144.800 MHz)',
+    bandLabel: '2m VHF',
+    centerFreqHz: 144800000,
+    sampleRateHz: 1024000,
+    bandwidthHz: 15000,
+    modulation: 'NFM',
+    deEmphasisUs: 0,
+    description: '1200-baud AFSK AX.25 Amateur Position Telemetry',
+  },
+  {
+    id: 'ham-2m-repeater',
+    name: '2m Repeater Downlink (145.600 MHz)',
+    bandLabel: '2m VHF',
+    centerFreqHz: 145600000,
+    sampleRateHz: 2048000,
+    bandwidthHz: 15000,
+    modulation: 'NFM',
+    deEmphasisUs: 75,
+    description: 'VHF Amateur FM Repeater Output Sub-band (NFM)',
   },
   {
     id: 'iss-aprs',
@@ -271,6 +385,28 @@ export const RF_PRESETS: PresetConfig[] = [
     description: '2-Meter VHF National Simplex Calling Channel (NFM)',
   },
   {
+    id: 'pocsag-pager',
+    name: 'POCSAG Pager (152.240 MHz)',
+    bandLabel: 'VHF Data',
+    centerFreqHz: 152240000,
+    sampleRateHz: 1024000,
+    bandwidthHz: 15000,
+    modulation: 'NFM',
+    deEmphasisUs: 0,
+    description: '1200/2400 bps FSK Alphanumeric Paging Burst Band',
+  },
+  {
+    id: 'marine-dsc-70',
+    name: 'Marine DSC Ch 70 (156.525 MHz)',
+    bandLabel: 'Marine VHF',
+    centerFreqHz: 156525000,
+    sampleRateHz: 1024000,
+    bandwidthHz: 16000,
+    modulation: 'NFM',
+    deEmphasisUs: 0,
+    description: 'Maritime Digital Selective Calling Distress Channel',
+  },
+  {
     id: 'marine-ch16',
     name: 'Marine VHF Ch 16 (156.800 MHz)',
     bandLabel: 'Marine VHF',
@@ -282,26 +418,39 @@ export const RF_PRESETS: PresetConfig[] = [
     description: 'International Maritime Calling & Distress (NFM)',
   },
   {
-    id: 'ais-marine',
-    name: 'AIS Ship Tracking (161.975 MHz)',
+    id: 'ais-marine-a',
+    name: 'AIS Ship Radar Ch A (161.975 MHz)',
     bandLabel: 'AIS Marine',
     centerFreqHz: 161975000,
     sampleRateHz: 1024000,
     bandwidthHz: 25000,
     modulation: 'NFM',
     deEmphasisUs: 0,
-    description: 'AIS Channel A 9600-baud GMSK Vessel Transponders',
+    description: 'AIS Ch 87B 9600 bps GMSK Vessel Decoder + Live Maritime Map',
+    pipelineTemplate: 'ais_map',
+  },
+  {
+    id: 'ais-marine-b',
+    name: 'AIS Ship Radar Ch B (162.025 MHz)',
+    bandLabel: 'AIS Marine',
+    centerFreqHz: 162025000,
+    sampleRateHz: 1024000,
+    bandwidthHz: 25000,
+    modulation: 'NFM',
+    deEmphasisUs: 0,
+    description: 'AIS Ch 88B 9600 bps GMSK Vessel Decoder + Live Maritime Map',
+    pipelineTemplate: 'ais_map',
   },
   {
     id: 'noaa-wx',
-    name: 'NOAA Weather (162.550 MHz)',
+    name: 'NOAA Weather Radio (162.550 MHz)',
     bandLabel: 'NOAA WX',
     centerFreqHz: 162550000,
     sampleRateHz: 1024000,
     bandwidthHz: 25000,
     modulation: 'NFM',
     deEmphasisUs: 75,
-    description: 'Narrowband FM Marine & Weather Broadcast',
+    description: 'Narrowband FM Marine & Weather Voice Broadcast',
   },
   {
     id: 'ism-315',
@@ -359,15 +508,49 @@ export const RF_PRESETS: PresetConfig[] = [
     description: 'UHF Family Radio & General Mobile Simplex (NFM)',
   },
   {
+    id: 'ism-868',
+    name: 'ISM 868 LoRa / IoT (868.300 MHz)',
+    bandLabel: 'ISM 868',
+    centerFreqHz: 868300000,
+    sampleRateHz: 2048000,
+    bandwidthHz: 125000,
+    modulation: 'NFM',
+    deEmphasisUs: 0,
+    description: 'EU/ID SRD Telemetry, LoRaWAN & Smart Meter Band',
+  },
+  {
+    id: 'ism-915',
+    name: 'ISM 915 Telemetry (915.000 MHz)',
+    bandLabel: 'ISM 915',
+    centerFreqHz: 915000000,
+    sampleRateHz: 2400000,
+    bandwidthHz: 125000,
+    modulation: 'NFM',
+    deEmphasisUs: 0,
+    description: '915 MHz Drone Telemetry, LoRa & RF Sensor Band',
+  },
+  {
     id: 'adsb-1090',
-    name: 'ADS-B Aircraft (1090.000 MHz)',
+    name: 'ADS-B Aircraft Radar + Map (1090 MHz)',
     bandLabel: 'ADS-B',
     centerFreqHz: 1090000000,
+    sampleRateHz: 2400000,
+    bandwidthHz: 240000,
+    modulation: 'AM',
+    deEmphasisUs: 0,
+    description: '1090 MHz Mode-S Aviation Decoder + Live Radar Map Tracker',
+    pipelineTemplate: 'adsb_map',
+  },
+  {
+    id: 'hydrogen-1420',
+    name: 'Hydrogen Line H-I (1420.405 MHz)',
+    bandLabel: 'L-Band Astro',
+    centerFreqHz: 1420405752,
     sampleRateHz: 2400000,
     bandwidthHz: 200000,
     modulation: 'AM',
     deEmphasisUs: 0,
-    description: '1090 MHz Mode-S / ADS-B PPM Aviation Burst Spectrum',
+    description: 'Galactic 21cm Neutral Hydrogen Radio Astronomy Spectral Line',
   },
 ];
 
@@ -382,8 +565,10 @@ export {
 export function getBandLabel(freqHz: number): string {
   const mhz = freqHz / 1e6;
   if (mhz >= 87.5 && mhz <= 108.0) return 'FM Band';
-  if (mhz > 108.0 && mhz <= 137.0) return 'Airband AM';
+  if (mhz > 108.0 && mhz <= 136.9) return 'Airband AM';
+  if (mhz >= 137.0 && mhz <= 138.2) return 'NOAA APT';
   if (mhz >= 144.0 && mhz <= 148.0) return '2m VHF';
+  if (mhz >= 152.0 && mhz <= 153.5) return 'VHF Data';
   if (mhz >= 156.0 && mhz <= 158.0) return 'Marine VHF';
   if (mhz >= 161.9 && mhz <= 162.1) return 'AIS Marine';
   if (mhz >= 162.4 && mhz <= 162.56) return 'NOAA WX';
@@ -392,15 +577,413 @@ export function getBandLabel(freqHz: number): string {
   if (mhz >= 446.0 && mhz <= 446.2) return 'PMR446';
   if (mhz >= 462.5 && mhz <= 467.8) return 'FRS/GMRS';
   if (mhz >= 420.0 && mhz <= 450.0) return '70cm UHF';
+  if (mhz >= 863.0 && mhz <= 870.0) return 'ISM 868';
+  if (mhz >= 902.0 && mhz <= 928.0) return 'ISM 915';
   if (mhz >= 1088.0 && mhz <= 1092.0) return 'ADS-B';
+  if (mhz >= 1400.0 && mhz <= 1430.0) return 'L-Band Astro';
   return 'VHF/UHF';
 }
 
-export function createProjectTemplateGraph(template: ProjectTemplateId): DspGraphConfig {
+export function createProjectTemplateGraph(
+  template: ProjectTemplateId,
+  customFreqHz?: number,
+  customSampleRateHz?: number,
+  customBandwidthHz?: number
+): DspGraphConfig {
   const base = JSON.parse(JSON.stringify(DEFAULT_GRAPH_CONFIG)) as DspGraphConfig;
 
   if (template === 'wbfm_rds') {
     return base;
+  }
+
+  if (template === 'noaa_apt') {
+    const freq = customFreqHz ?? 137_100_000;
+    const sr = customSampleRateHz ?? 1_024_000;
+    const bw = customBandwidthHz ?? 40_000;
+    return {
+      version: '1.2',
+      centerFreqHz: freq,
+      sampleRateHz: sr,
+      rfGainDb: 'auto',
+      bandwidthHz: bw,
+      centerOffsetHz: 0,
+      nodes: [
+        { ...base.nodes[0], x: 24, y: 120, params: { centerFreqHz: freq, sampleRateHz: sr, rfGainDb: 'auto' } },
+        { ...base.nodes[1], x: 266, y: 162 },
+        {
+          ...base.nodes[2],
+          x: 492,
+          y: 96,
+          params: { bandwidthHz: bw, centerOffsetHz: 0, firTaps: 63, windowType: 'hamming' },
+        },
+        {
+          id: 'node-nfm-noaa',
+          kind: 'nfm_demod',
+          category: 'dsp',
+          title: 'NFM Demodulator',
+          x: 758,
+          y: 30,
+          width: 214,
+          inputs: [{ id: 'iq-in', label: 'IQ In', direction: 'in', signalType: 'iq' }],
+          outputs: [{ id: 'audio-out', label: 'Audio Out', direction: 'out', signalType: 'audio' }],
+          params: { demodEnabled: true, nfmDeviationHz: 12500, deEmphasisUs: 0 },
+        },
+        {
+          id: 'node-noaa-apt',
+          kind: 'noaa_apt_decoder',
+          category: 'decoder',
+          title: 'NOAA APT Decoder',
+          x: 1018,
+          y: 26,
+          width: 226,
+          inputs: [
+            {
+              id: 'sig-in',
+              label: 'Audio / IQ',
+              direction: 'in',
+              signalType: 'audio',
+              acceptsTypes: ['audio', 'iq'],
+            },
+          ],
+          outputs: [{ id: 'data-out', label: 'Bits Out', direction: 'out', signalType: 'data' }],
+          params: { aptChannelMode: 'APT_AB' },
+        },
+        {
+          id: 'node-geo-map',
+          kind: 'geo_map_tracker',
+          category: 'sink',
+          title: 'Geo Map & Radar Tracker',
+          x: 1286,
+          y: 24,
+          width: 256,
+          inputs: [
+            {
+              id: 'sig-in',
+              label: 'Decoder / IQ',
+              direction: 'in',
+              signalType: 'data',
+              acceptsTypes: ['data', 'iq', 'audio'],
+            },
+          ],
+          outputs: [],
+          params: {
+            trackerMode: 'noaa',
+            stationLat: -6.2088,
+            stationLon: 106.8456,
+            mapRangeKm: 1200,
+          },
+        },
+        { ...base.nodes[5], x: 1018, y: 212 },
+        { ...base.nodes[6], x: 758, y: 248 },
+      ],
+      wires: [
+        {
+          id: 'wire-1',
+          sourceNodeId: 'node-rtl-source',
+          sourcePortId: 'iq-out',
+          targetNodeId: 'node-dc-agc',
+          targetPortId: 'iq-in',
+          badgeText: `${(sr / 1e6).toFixed(3)} MSPS IQ`,
+          badgeTone: 'cyan',
+        },
+        {
+          id: 'wire-2',
+          sourceNodeId: 'node-dc-agc',
+          sourcePortId: 'iq-out',
+          targetNodeId: 'node-fir-filter',
+          targetPortId: 'iq-in',
+          badgeText: `${Math.round(bw / 1000)} kHz`,
+          badgeTone: 'emerald',
+        },
+        {
+          id: 'wire-3',
+          sourceNodeId: 'node-fir-filter',
+          sourcePortId: 'iq-out',
+          targetNodeId: 'node-nfm-noaa',
+          targetPortId: 'iq-in',
+          badgeText: `${Math.round(bw / 1000)} kHz`,
+          badgeTone: 'violet',
+        },
+        {
+          id: 'wire-4',
+          sourceNodeId: 'node-nfm-noaa',
+          sourcePortId: 'audio-out',
+          targetNodeId: 'node-noaa-apt',
+          targetPortId: 'sig-in',
+          badgeText: '2400 Hz APT',
+          badgeTone: 'indigo',
+        },
+        {
+          id: 'wire-5',
+          sourceNodeId: 'node-noaa-apt',
+          sourcePortId: 'data-out',
+          targetNodeId: 'node-geo-map',
+          targetPortId: 'sig-in',
+          badgeText: 'APT Pass',
+          badgeTone: 'rose',
+        },
+        {
+          id: 'wire-6',
+          sourceNodeId: 'node-nfm-noaa',
+          sourcePortId: 'audio-out',
+          targetNodeId: 'node-audio-sink',
+          targetPortId: 'audio-in',
+          badgeText: '48 kHz Audio',
+          badgeTone: 'indigo',
+        },
+        {
+          id: 'wire-7',
+          sourceNodeId: 'node-fir-filter',
+          sourcePortId: 'iq-out',
+          targetNodeId: 'node-fft-waterfall',
+          targetPortId: 'sig-in',
+          badgeText: 'Channel IQ',
+          badgeTone: 'violet',
+        },
+      ],
+    };
+  }
+
+  if (template === 'ais_map') {
+    const freq = customFreqHz ?? 161_975_000;
+    const sr = customSampleRateHz ?? 1_024_000;
+    const bw = customBandwidthHz ?? 25_000;
+    const aisCh = Math.abs(freq - 162_025_000) < 15_000 ? 'B_162.025' : 'A_161.975';
+    return {
+      version: '1.2',
+      centerFreqHz: freq,
+      sampleRateHz: sr,
+      rfGainDb: 'auto',
+      bandwidthHz: bw,
+      centerOffsetHz: 0,
+      nodes: [
+        { ...base.nodes[0], x: 24, y: 120, params: { centerFreqHz: freq, sampleRateHz: sr, rfGainDb: 'auto' } },
+        { ...base.nodes[1], x: 268, y: 162 },
+        {
+          ...base.nodes[2],
+          x: 496,
+          y: 96,
+          params: { bandwidthHz: bw, centerOffsetHz: 0, firTaps: 63, windowType: 'hamming' },
+        },
+        {
+          id: 'node-ais-decoder',
+          kind: 'ais_decoder',
+          category: 'decoder',
+          title: 'AIS Ship Decoder',
+          x: 774,
+          y: 28,
+          width: 222,
+          inputs: [
+            {
+              id: 'sig-in',
+              label: 'IQ / NFM',
+              direction: 'in',
+              signalType: 'data',
+              acceptsTypes: ['data', 'iq', 'audio'],
+            },
+          ],
+          outputs: [{ id: 'data-out', label: 'Bits Out', direction: 'out', signalType: 'data' }],
+          params: { aisChannel: aisCh, symbolRateBaud: 9600 },
+        },
+        {
+          id: 'node-geo-map',
+          kind: 'geo_map_tracker',
+          category: 'sink',
+          title: 'Geo Map & Radar Tracker',
+          x: 1054,
+          y: 24,
+          width: 256,
+          inputs: [
+            {
+              id: 'sig-in',
+              label: 'Decoder / IQ',
+              direction: 'in',
+              signalType: 'data',
+              acceptsTypes: ['data', 'iq', 'audio'],
+            },
+          ],
+          outputs: [],
+          params: {
+            trackerMode: 'ais',
+            stationLat: -6.2088,
+            stationLon: 106.8456,
+            mapRangeKm: 120,
+          },
+        },
+        {
+          id: 'node-nfm-ais',
+          kind: 'nfm_demod',
+          category: 'dsp',
+          title: 'NFM Demodulator',
+          x: 774,
+          y: 210,
+          width: 214,
+          inputs: [{ id: 'iq-in', label: 'IQ In', direction: 'in', signalType: 'iq' }],
+          outputs: [{ id: 'audio-out', label: 'Audio Out', direction: 'out', signalType: 'audio' }],
+          params: { demodEnabled: false, nfmDeviationHz: 5000, deEmphasisUs: 0 },
+        },
+        { ...base.nodes[5], x: 1054, y: 266 },
+        { ...base.nodes[6], x: 496, y: 344 },
+      ],
+      wires: [
+        {
+          id: 'wire-1',
+          sourceNodeId: 'node-rtl-source',
+          sourcePortId: 'iq-out',
+          targetNodeId: 'node-dc-agc',
+          targetPortId: 'iq-in',
+          badgeText: `${(sr / 1e6).toFixed(3)} MSPS IQ`,
+          badgeTone: 'cyan',
+        },
+        {
+          id: 'wire-2',
+          sourceNodeId: 'node-dc-agc',
+          sourcePortId: 'iq-out',
+          targetNodeId: 'node-fir-filter',
+          targetPortId: 'iq-in',
+          badgeText: `${Math.round(bw / 1000)} kHz`,
+          badgeTone: 'emerald',
+        },
+        {
+          id: 'wire-3',
+          sourceNodeId: 'node-fir-filter',
+          sourcePortId: 'iq-out',
+          targetNodeId: 'node-ais-decoder',
+          targetPortId: 'sig-in',
+          badgeText: '9600 GMSK',
+          badgeTone: 'violet',
+        },
+        {
+          id: 'wire-4',
+          sourceNodeId: 'node-ais-decoder',
+          sourcePortId: 'data-out',
+          targetNodeId: 'node-geo-map',
+          targetPortId: 'sig-in',
+          badgeText: 'AIS Vessels',
+          badgeTone: 'rose',
+        },
+        {
+          id: 'wire-5',
+          sourceNodeId: 'node-fir-filter',
+          sourcePortId: 'iq-out',
+          targetNodeId: 'node-nfm-ais',
+          targetPortId: 'iq-in',
+          badgeText: `${Math.round(bw / 1000)} kHz`,
+          badgeTone: 'violet',
+        },
+        {
+          id: 'wire-6',
+          sourceNodeId: 'node-nfm-ais',
+          sourcePortId: 'audio-out',
+          targetNodeId: 'node-audio-sink',
+          targetPortId: 'audio-in',
+          badgeText: '48 kHz Audio',
+          badgeTone: 'indigo',
+        },
+        {
+          id: 'wire-7',
+          sourceNodeId: 'node-dc-agc',
+          sourcePortId: 'iq-out',
+          targetNodeId: 'node-fft-waterfall',
+          targetPortId: 'sig-in',
+          badgeText: 'RF IQ',
+          badgeTone: 'emerald',
+        },
+      ],
+    };
+  }
+
+  if (template === 'adsb_map') {
+    const freq = customFreqHz ?? 1_090_000_000;
+    const sr = customSampleRateHz ?? 2_400_000;
+    return {
+      version: '1.2',
+      centerFreqHz: freq,
+      sampleRateHz: sr,
+      rfGainDb: 'auto',
+      bandwidthHz: 240_000,
+      centerOffsetHz: 0,
+      nodes: [
+        { ...base.nodes[0], x: 24, y: 120, params: { centerFreqHz: freq, sampleRateHz: sr, rfGainDb: 'auto' } },
+        { ...base.nodes[1], x: 290, y: 160, params: { agcLevel: 60 } },
+        {
+          id: 'node-adsb-decoder',
+          kind: 'adsb_decoder',
+          category: 'decoder',
+          title: 'ADS-B 1090 Decoder',
+          x: 560,
+          y: 66,
+          width: 222,
+          inputs: [{ id: 'iq-in', label: 'IQ In', direction: 'in', signalType: 'iq' }],
+          outputs: [{ id: 'data-out', label: 'Bits Out', direction: 'out', signalType: 'data' }],
+          params: { adsbMinSnrDb: 6 },
+        },
+        {
+          id: 'node-geo-map',
+          kind: 'geo_map_tracker',
+          category: 'sink',
+          title: 'Geo Map & Radar Tracker',
+          x: 846,
+          y: 34,
+          width: 260,
+          inputs: [
+            {
+              id: 'sig-in',
+              label: 'Decoder / IQ',
+              direction: 'in',
+              signalType: 'data',
+              acceptsTypes: ['data', 'iq', 'audio'],
+            },
+          ],
+          outputs: [],
+          params: {
+            trackerMode: 'adsb',
+            stationLat: -6.2088,
+            stationLon: 106.8456,
+            mapRangeKm: 300,
+          },
+        },
+        { ...base.nodes[6], x: 560, y: 244 },
+      ],
+      wires: [
+        {
+          id: 'wire-1',
+          sourceNodeId: 'node-rtl-source',
+          sourcePortId: 'iq-out',
+          targetNodeId: 'node-dc-agc',
+          targetPortId: 'iq-in',
+          badgeText: '2.4 MSPS IQ',
+          badgeTone: 'cyan',
+        },
+        {
+          id: 'wire-2',
+          sourceNodeId: 'node-dc-agc',
+          sourcePortId: 'iq-out',
+          targetNodeId: 'node-adsb-decoder',
+          targetPortId: 'iq-in',
+          badgeText: '1090 Mode-S',
+          badgeTone: 'emerald',
+        },
+        {
+          id: 'wire-3',
+          sourceNodeId: 'node-adsb-decoder',
+          sourcePortId: 'data-out',
+          targetNodeId: 'node-geo-map',
+          targetPortId: 'sig-in',
+          badgeText: 'ADS-B Tracks',
+          badgeTone: 'rose',
+        },
+        {
+          id: 'wire-4',
+          sourceNodeId: 'node-dc-agc',
+          sourcePortId: 'iq-out',
+          targetNodeId: 'node-fft-waterfall',
+          targetPortId: 'sig-in',
+          badgeText: '2.4 MHz RF',
+          badgeTone: 'emerald',
+        },
+      ],
+    };
   }
 
   if (template === 'nfm_squelch') {
@@ -640,5 +1223,17 @@ export function createProjectTemplateGraph(template: ProjectTemplateId): DspGrap
       },
     ],
   };
+}
+
+export function createPresetPipelineGraph(preset: PresetConfig): DspGraphConfig {
+  if (preset.pipelineTemplate) {
+    return createProjectTemplateGraph(
+      preset.pipelineTemplate,
+      preset.centerFreqHz,
+      preset.sampleRateHz,
+      preset.bandwidthHz
+    );
+  }
+  return createProjectTemplateGraph('wbfm_rds');
 }
 
