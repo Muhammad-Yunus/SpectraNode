@@ -1491,6 +1491,36 @@ export const BlockPropertiesDrawer: React.FC<BlockPropertiesDrawerProps> = ({
                 value={p.mapRangeKm ?? 250}
                 onChange={(v) => update({ mapRangeKm: v })}
               />
+              <div className="space-y-1.5">
+                <span className="text-[11px] text-slate-500">Station Preset</span>
+                <div className="flex flex-wrap gap-1">
+                  {[
+                    { label: 'Jakarta', lat: -6.2088, lon: 106.8456 },
+                    { label: 'Singapore', lat: 1.3521, lon: 103.8198 },
+                    { label: 'Tokyo', lat: 35.6762, lon: 139.6503 },
+                    { label: 'London', lat: 51.5074, lon: -0.1278 },
+                    { label: 'New York', lat: 40.7128, lon: -74.006 },
+                  ].map((city) => {
+                    const active =
+                      Math.abs((p.stationLat ?? -6.2088) - city.lat) < 0.05 &&
+                      Math.abs((p.stationLon ?? 106.8456) - city.lon) < 0.05;
+                    return (
+                      <button
+                        key={city.label}
+                        type="button"
+                        onClick={() => update({ stationLat: city.lat, stationLon: city.lon })}
+                        className={`px-2 py-0.5 rounded-[5px] text-[10px] font-semibold border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-cyan-50 text-cyan-800 border-cyan-300'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {city.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
               <div className="grid grid-cols-2 gap-2">
                 <div className="space-y-1">
                   <span className="text-[11px] text-slate-500">Station Lat (°)</span>

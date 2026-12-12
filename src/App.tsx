@@ -345,6 +345,7 @@ export default function App() {
     const dtmfNode = findActive('dtmf_decoder');
     const sMeterNode = findActive('s_meter');
     const pfbNode = findActive('pfb_channelizer');
+    const decimNode = findActive('decimation');
     const iqRecorderNode = graph.nodes.find(
       (n) => n.kind === 'iq_recorder' && reachableFromSource.has(n.id)
     );
@@ -383,7 +384,7 @@ export default function App() {
 
     const agcConnected = Boolean(agcNode || dcBlockerNode);
     const dcBlockerOnly = Boolean(!agcNode && dcBlockerNode);
-    const firConnected = Boolean(firNode || ddcNode || cicNode);
+    const firConnected = Boolean(firNode || ddcNode || cicNode || pfbNode || decimNode);
     const rdsConnected = Boolean(rdsNode);
     const audioSinkConnected = Boolean(
       audioNode &&
@@ -446,7 +447,11 @@ export default function App() {
       firConnected,
       firTaps: firNode?.params.firTaps ?? 63,
       windowType: firNode?.params.windowType ?? 'hamming',
-      bandwidthHz: firNode?.params.bandwidthHz ?? ddcNode?.params.bandwidthHz ?? graph.bandwidthHz,
+      bandwidthHz:
+        firNode?.params.bandwidthHz ??
+        ddcNode?.params.bandwidthHz ??
+        pfbNode?.params.bandwidthHz ??
+        graph.bandwidthHz,
       centerOffsetHz: combinedOffsetHz,
       bfoOffsetHz: bfoNode?.params.bfoOffsetHz ?? 0,
       squelchEnabled: Boolean(squelchNode),
@@ -1160,118 +1165,55 @@ export default function App() {
   };
 
   const handleSelectPreset = (preset: PresetConfig) => {
-    if (preset.pipelineTemplate) {
-      const templated = createPresetPipelineGraph(preset);
-      templated.rfGainDb = graph.rfGainDb;
-      setGraph(templated);
-      setSelectedNodeId(null);
-      dspRef.current?.resetRds();
-      dspRef.current?.resetTransientState();
-      setTrackerState(IDLE_TRACKER);
-      if (usbDriverRef.current?.isOpen()) {
-        void usbDriverRef.current
-          .resync(preset.centerFreqHz, preset.sampleRateHz, graph.rfGainDb, isPlaying)
-          .then(() => {
-            if (usbDriverRef.current?.isOpen()) {
-              setHardwareDiagnostics(usbDriverRef.current.getDiagnostics('connected'));
-            }
-          });
-      }
-      return;
-    }
-
-    const bwLabel = `${Math.round(preset.bandwidthHz / 1000)} kHz`;
-    const srLabel = `${(preset.sampleRateHz / 1e6).toFixed(
-      preset.sampleRateHz === 2400000 || preset.sampleRateHz === 1800000 ? 1 : 3
-    )} MSPS IQ`;
-    const targetDemodKind: DspNode['kind'] =
-      preset.modulation === 'NFM'
-        ? 'nfm_demod'
-        : preset.modulation === 'AM'
-        ? 'am_demod'
-        : 'wbfm_demod';
-    const targetDemodTitle =
-      preset.modulation === 'NFM'
-        ? 'NFM Demodulator'
-        : preset.modulation === 'AM'
-        ? 'AM Demodulator'
-        : 'WBFM Demodulator';
-
-    setGraph((prev) => {
-      const wasTelemetryGraph =
-        prev.nodes.some(
-          (n) =>
-            n.kind === 'adsb_decoder' ||
-            n.kind === 'ais_decoder' ||
-            n.kind === 'noaa_apt_decoder' ||
-            n.kind === 'geo_map_tracker'
-        ) ||
-        !prev.nodes.some(
-          (n) =>
-            n.kind === 'wbfm_demod' || n.kind === 'nfm_demod' || n.kind === 'am_demod'
-        );
-      const base = wasTelemetryGraph ? { ...cloneDefaultGraph(), rfGainDb: prev.rfGainDb } : prev;
-
-      return {
-        ...base,
-        centerFreqHz: preset.centerFreqHz,
-        sampleRateHz: preset.sampleRateHz,
-        bandwidthHz: preset.bandwidthHz,
-        centerOffsetHz: 0,
-        nodes: base.nodes.map((n) => {
-          if (n.kind === 'rtl_source') {
-            return {
-              ...n,
-              params: {
-                ...n.params,
-                centerFreqHz: preset.centerFreqHz,
-                sampleRateHz: preset.sampleRateHz,
-              },
-            };
+    const nextDirectMode: RtlDirectSamplingMode =
+      preset.centerFreqHz < 24_000_000 ? 'q_branch' : 'off';
+    const nextGraph = createPresetPipelineGraph(preset);
+    nextGraph.rfGainDb = graph.rfGainDb;
+    nextGraph.nodes = nextGraph.nodes.map((n) =>
+      n.kind === 'rtl_source'
+        ? {
+            ...n,
+            params: {
+              ...n.params,
+              rfGainDb: graph.rfGainDb,
+              directSamplingMode: nextDirectMode,
+              biasTeeEnabled,
+            },
           }
-          if (n.kind === 'freq_xlating_fir') {
-            return {
-              ...n,
-              params: { ...n.params, bandwidthHz: preset.bandwidthHz, centerOffsetHz: 0 },
-            };
-          }
-          if (n.kind === 'wbfm_demod' || n.kind === 'nfm_demod' || n.kind === 'am_demod') {
-            return {
-              ...n,
-              kind: targetDemodKind,
-              title: targetDemodTitle,
-              category: targetDemodKind === 'wbfm_demod' ? 'source' : 'dsp',
-              params: {
-                ...n.params,
-                deEmphasisUs: preset.deEmphasisUs,
-                nfmDeviationHz: n.params.nfmDeviationHz ?? 5000,
-                amAgcEnabled: n.params.amAgcEnabled ?? true,
-              },
-            };
-          }
-          return n;
-        }),
-        wires: base.wires.map((w) => {
-          if (w.id === 'wire-1') return { ...w, badgeText: srLabel };
-          if (w.id === 'wire-2' || w.id === 'wire-3' || w.id === 'wire-4') {
-            return { ...w, badgeText: bwLabel };
-          }
-          return w;
-        }),
-      };
-    });
+        : n
+    );
 
+    setDirectSamplingMode(nextDirectMode);
+    setGraph(nextGraph);
+    setSelectedNodeId(null);
     dspRef.current?.resetRds();
     dspRef.current?.resetTransientState();
+    setRdsState(IDLE_RDS);
     setTrackerState(IDLE_TRACKER);
+    setToneSnapshot(IDLE_TONE_SNAPSHOT);
+
+    if (!hardwareDiagnostics.connected || !isPlaying) {
+      setOverviewRows(buildIdleOverview(nextGraph));
+    }
+
     if (usbDriverRef.current?.isOpen()) {
       void usbDriverRef.current
-        .resync(preset.centerFreqHz, preset.sampleRateHz, graph.rfGainDb, isPlaying)
+        .setDirectSampling(nextDirectMode)
+        .then(() =>
+          usbDriverRef.current!.resync(
+            preset.centerFreqHz,
+            preset.sampleRateHz,
+            graph.rfGainDb,
+            isPlaying
+          )
+        )
         .then(() => {
           if (usbDriverRef.current?.isOpen()) {
             setHardwareDiagnostics(usbDriverRef.current.getDiagnostics('connected'));
           }
         });
+    } else {
+      setHardwareDiagnostics((prev) => ({ ...prev, directSamplingMode: nextDirectMode }));
     }
   };
 

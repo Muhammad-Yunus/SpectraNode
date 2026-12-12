@@ -432,7 +432,7 @@ export function analyzeDspDag(graph: DspGraphConfig): DagAnalysisResult {
     }
 
     const hasOutgoing = validNonCyclicWires.some((w) => w.sourceNodeId === n.id);
-    if (n.outputs.length > 0 && !hasOutgoing) {
+    if (n.outputs.length > 0 && n.category !== 'decoder' && !hasOutgoing) {
       pushIssue({
         id: `issue-deadend-${n.id}`,
         severity: 'warning',

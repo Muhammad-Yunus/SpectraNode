@@ -7,6 +7,7 @@ import {
   GitBranch,
   Minus,
   Plus,
+  Scan,
   X,
 } from 'lucide-react';
 import {
@@ -418,6 +419,62 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
     }
   };
 
+  const graphBounds = useMemo(() => {
+    if (nodes.length === 0) {
+      return { minX: 0, minY: 0, maxX: 1400, maxY: 480, width: 1400, height: 480 };
+    }
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const n of nodes) {
+      const h = NODE_HEIGHT_EST[n.kind] ?? 138;
+      if (n.x < minX) minX = n.x;
+      if (n.y < minY) minY = n.y;
+      if (n.x + n.width > maxX) maxX = n.x + n.width;
+      if (n.y + h > maxY) maxY = n.y + h;
+    }
+    const padX = 72;
+    const padY = 56;
+    minX -= padX;
+    minY -= padY;
+    maxX += padX;
+    maxY += padY;
+    return {
+      minX,
+      minY,
+      maxX,
+      maxY,
+      width: Math.max(420, maxX - minX),
+      height: Math.max(240, maxY - minY),
+    };
+  }, [nodes]);
+
+  const handleFitToView = useCallback(() => {
+    const el = containerRef.current;
+    if (!el || nodes.length === 0) {
+      onZoomChange(1);
+      onPanChange({ x: 0, y: 0 });
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    const cw = Math.max(320, rect.width);
+    const ch = Math.max(200, rect.height);
+    const contentW = Math.max(260, graphBounds.width - 96);
+    const contentH = Math.max(160, graphBounds.height - 72);
+    const nextZoom = Math.max(
+      0.42,
+      Math.min(1.15, Number(Math.min((cw - 48) / contentW, (ch - 48) / contentH).toFixed(2)))
+    );
+    const cx = (graphBounds.minX + graphBounds.maxX) * 0.5;
+    const cy = (graphBounds.minY + graphBounds.maxY) * 0.5;
+    onZoomChange(nextZoom);
+    onPanChange({
+      x: Math.round(cw * 0.5 - cx * nextZoom),
+      y: Math.round(ch * 0.5 - cy * nextZoom),
+    });
+  }, [nodes.length, graphBounds, onZoomChange, onPanChange]);
+
   const q = searchQuery.trim().toLowerCase();
 
   return (
@@ -732,39 +789,37 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
         </div>
       )}
 
-      {/* Bottom-Left Floating Canvas Minimap & Zoom Control */}
+      {/* Bottom-Left Compact Floating Canvas Navigation */}
       <div
         onMouseDown={(e) => e.stopPropagation()}
-        className="absolute left-3.5 bottom-3.5 z-30 flex items-stretch gap-2 rounded-[12px] bg-white/95 border border-[#E2E8F0] p-2 shadow-[0_6px_20px_rgba(15,23,42,0.07)] backdrop-blur-sm"
+        className="absolute left-3 bottom-3 z-30 flex flex-col gap-1.5 rounded-[10px] bg-white/95 border border-[#E2E8F0] p-1.5 shadow-[0_6px_20px_rgba(15,23,42,0.08)] backdrop-blur-md"
       >
-        <div className="flex flex-col items-center justify-between gap-1 pr-1 border-r border-slate-100">
-          <button
-            type="button"
-            onClick={() => onZoomChange(Math.min(1.5, Number((zoom + 0.1).toFixed(2))))}
-            title="Zoom In"
-            className="w-6 h-6 rounded-[6px] border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-slate-100 flex items-center justify-center text-slate-600 transition-colors"
-          >
-            <Plus size={12} />
-          </button>
-          <button
-            type="button"
-            onClick={() => onZoomChange(Math.max(0.5, Number((zoom - 0.1).toFixed(2))))}
-            title="Zoom Out"
-            className="w-6 h-6 rounded-[6px] border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-slate-100 flex items-center justify-center text-slate-600 transition-colors"
-          >
-            <Minus size={12} />
-          </button>
-          <span className="text-[10px] font-semibold text-slate-500 font-mono-tabular pt-0.5">
-            {Math.round(zoom * 100)}%
-          </span>
-        </div>
-
         <div
-          onClick={() => onPanChange({ x: 0, y: 0 })}
-          title="Click to reset viewport pan"
-          className="relative w-[124px] h-[76px] rounded-[7px] bg-[#F8FAFC] border border-[#E2E8F0] overflow-hidden cursor-pointer"
+          onClick={(e) => {
+            const el = e.currentTarget;
+            const rect = el.getBoundingClientRect();
+            const cEl = containerRef.current;
+            if (!cEl) {
+              onPanChange({ x: 0, y: 0 });
+              return;
+            }
+            const rx = (e.clientX - rect.left) / Math.max(1, rect.width);
+            const ry = (e.clientY - rect.top) / Math.max(1, rect.height);
+            const targetWorldX = graphBounds.minX + rx * graphBounds.width;
+            const targetWorldY = graphBounds.minY + ry * graphBounds.height;
+            onPanChange({
+              x: Math.round(cEl.clientWidth * 0.5 - targetWorldX * zoom),
+              y: Math.round(cEl.clientHeight * 0.5 - targetWorldY * zoom),
+            });
+          }}
+          title="Click anywhere on minimap to center viewport"
+          className="relative w-[136px] h-[56px] rounded-[6px] bg-[#F8FAFC] border border-slate-200/80 overflow-hidden cursor-crosshair"
         >
-          <svg viewBox="0 0 1400 480" className="w-full h-full">
+          <svg
+            viewBox={`${graphBounds.minX} ${graphBounds.minY} ${graphBounds.width} ${graphBounds.height}`}
+            preserveAspectRatio="xMidYMid meet"
+            className="w-full h-full"
+          >
             {wires.map((w) => {
               const s = nodes.find((n) => n.id === w.sourceNodeId);
               const d = nodes.find((n) => n.id === w.targetNodeId);
@@ -773,11 +828,11 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
                 <line
                   key={w.id}
                   x1={s.x + s.width}
-                  y1={s.y + 60}
+                  y1={s.y + 56}
                   x2={d.x}
-                  y2={d.y + 60}
+                  y2={d.y + 56}
                   stroke={dagAnalysis.invalidWireIds.has(w.id) ? '#EF4444' : '#94A3B8'}
-                  strokeWidth="8"
+                  strokeWidth={Math.max(8, graphBounds.width * 0.006)}
                 />
               );
             })}
@@ -808,15 +863,70 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
                   x={n.x}
                   y={n.y}
                   width={n.width}
-                  height={110}
-                  rx={16}
+                  height={NODE_HEIGHT_EST[n.kind] ?? 116}
+                  rx={14}
                   fill={fill}
                   stroke={stroke}
-                  strokeWidth="12"
+                  strokeWidth={Math.max(10, graphBounds.width * 0.008)}
                 />
               );
             })}
+            {containerRef.current && (
+              <rect
+                x={-pan.x / zoom}
+                y={-pan.y / zoom}
+                width={containerRef.current.clientWidth / zoom}
+                height={containerRef.current.clientHeight / zoom}
+                rx={16}
+                fill="rgba(79, 70, 229, 0.06)"
+                stroke="#6366F1"
+                strokeWidth={Math.max(10, graphBounds.width * 0.007)}
+                strokeOpacity={0.65}
+              />
+            )}
           </svg>
+        </div>
+
+        <div className="flex items-center justify-between gap-1">
+          <div className="flex items-center bg-slate-100/85 rounded-[6px] p-[2px] border border-slate-200/70">
+            <button
+              type="button"
+              onClick={() => onZoomChange(Math.max(0.42, Number((zoom - 0.1).toFixed(2))))}
+              title="Zoom Out"
+              className="w-[20px] h-[18px] rounded-[4px] hover:bg-white flex items-center justify-center text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
+            >
+              <Minus size={11} />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onZoomChange(1);
+                onPanChange({ x: 0, y: 0 });
+              }}
+              title="Reset zoom to 100%"
+              className="px-1.5 h-[18px] text-[10px] font-semibold text-slate-600 hover:text-indigo-700 font-mono-tabular cursor-pointer"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => onZoomChange(Math.min(1.6, Number((zoom + 0.1).toFixed(2))))}
+              title="Zoom In"
+              className="w-[20px] h-[18px] rounded-[4px] hover:bg-white flex items-center justify-center text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
+            >
+              <Plus size={11} />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleFitToView}
+            title="Fit all DSP blocks to canvas"
+            className="h-[22px] px-2 rounded-[6px] border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-indigo-50 hover:border-indigo-200 hover:text-indigo-700 text-slate-600 text-[10px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+          >
+            <Scan size={10.5} />
+            <span>Fit</span>
+          </button>
         </div>
       </div>
     </div>

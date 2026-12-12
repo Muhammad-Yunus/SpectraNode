@@ -2,9 +2,12 @@ import type {
   DspGraphConfig,
   DspNode,
   DspNodeKind,
+  DspNodeParams,
+  DspWire,
   PresetConfig,
   ProjectTemplateId,
 } from '../types/dsp.ts';
+import { NODE_CATALOG_BY_KIND } from './nodeCatalog.ts';
 
 export const DEFAULT_GRAPH_CONFIG: DspGraphConfig = {
   version: '1.2',
@@ -552,6 +555,28 @@ export const RF_PRESETS: PresetConfig[] = [
     deEmphasisUs: 0,
     description: 'Galactic 21cm Neutral Hydrogen Radio Astronomy Spectral Line',
   },
+  {
+    id: 'hf-40m-ssb',
+    name: '40m Amateur LSB (7.100 MHz)',
+    bandLabel: '40m HF',
+    centerFreqHz: 7100000,
+    sampleRateHz: 1024000,
+    bandwidthHz: 2800,
+    modulation: 'SSB',
+    deEmphasisUs: 0,
+    description: 'HF Direct Sampling (Q-Branch) + CORDIC + Hilbert Weaver LSB',
+  },
+  {
+    id: 'hf-sw-am',
+    name: 'Shortwave Broadcast (9.500 MHz)',
+    bandLabel: 'Shortwave',
+    centerFreqHz: 9500000,
+    sampleRateHz: 1024000,
+    bandwidthHz: 10000,
+    modulation: 'SAM',
+    deEmphasisUs: 0,
+    description: 'HF Direct Sampling + AFC + Notch + Synchronous AM (SAM)',
+  },
 ];
 
 export {
@@ -564,6 +589,9 @@ export {
 
 export function getBandLabel(freqHz: number): string {
   const mhz = freqHz / 1e6;
+  if (mhz >= 6.9 && mhz <= 7.4) return '40m HF';
+  if (mhz >= 9.3 && mhz <= 10.1) return 'Shortwave';
+  if (mhz >= 0.5 && mhz < 24.0) return 'HF Direct';
   if (mhz >= 87.5 && mhz <= 108.0) return 'FM Band';
   if (mhz > 108.0 && mhz <= 136.9) return 'Airband AM';
   if (mhz >= 137.0 && mhz <= 138.2) return 'NOAA APT';
@@ -1225,15 +1253,905 @@ export function createProjectTemplateGraph(
   };
 }
 
-export function createPresetPipelineGraph(preset: PresetConfig): DspGraphConfig {
-  if (preset.pipelineTemplate) {
-    return createProjectTemplateGraph(
-      preset.pipelineTemplate,
-      preset.centerFreqHz,
-      preset.sampleRateHz,
-      preset.bandwidthHz
-    );
+interface PresetNodeSpec {
+  key: string;
+  kind: DspNodeKind;
+  col: number;
+  row: number;
+  params?: Partial<DspNodeParams>;
+}
+
+interface PresetWireSpec {
+  from: string;
+  to: string;
+  badge?: string;
+  tone?: DspWire['badgeTone'];
+}
+
+function buildPresetGraphSpec(
+  preset: PresetConfig,
+  nodeSpecs: PresetNodeSpec[],
+  wireSpecs: PresetWireSpec[]
+): DspGraphConfig {
+  const rtlTemplate = DEFAULT_GRAPH_CONFIG.nodes[0];
+  const isHfDirect = preset.centerFreqHz < 24_000_000;
+  const nodesByKey = new Map<string, DspNode>();
+  const nodes: DspNode[] = [];
+
+  for (let i = 0; i < nodeSpecs.length; i++) {
+    const spec = nodeSpecs[i];
+    const x = Math.round(24 + spec.col * 268);
+    const y = Math.round(24 + spec.row * 225);
+    let node: DspNode;
+    if (spec.kind === 'rtl_source') {
+      node = {
+        ...rtlTemplate,
+        id: 'node-rtl-source',
+        x,
+        y,
+        inputs: [],
+        outputs: rtlTemplate.outputs.map((p) => ({ ...p })),
+        params: {
+          centerFreqHz: preset.centerFreqHz,
+          sampleRateHz: preset.sampleRateHz,
+          rfGainDb: 'auto',
+          directSamplingMode: isHfDirect ? 'q_branch' : 'off',
+          ...(spec.params ?? {}),
+        },
+      };
+    } else {
+      const catItem = NODE_CATALOG_BY_KIND.get(spec.kind);
+      if (!catItem) {
+        throw new Error(`Unknown DSP node kind in preset "${preset.id}": ${spec.kind}`);
+      }
+      const created = catItem.createNode(x, y);
+      node = {
+        ...created,
+        id: `node-${preset.id}-${spec.key}-${i}`,
+        params: {
+          ...created.params,
+          ...(spec.params ?? {}),
+        },
+      };
+    }
+    nodesByKey.set(spec.key, node);
+    nodes.push(node);
   }
-  return createProjectTemplateGraph('wbfm_rds');
+
+  const srLabel = `${(preset.sampleRateHz / 1e6).toFixed(
+    preset.sampleRateHz === 2_400_000 || preset.sampleRateHz === 1_800_000 ? 1 : 3
+  )} MSPS IQ`;
+  const bwLabel = `${Number((preset.bandwidthHz / 1000).toFixed(preset.bandwidthHz % 1000 === 0 ? 0 : 1))} kHz`;
+
+  const wires: DspWire[] = wireSpecs.map((ws, idx) => {
+    const src = nodesByKey.get(ws.from);
+    const dst = nodesByKey.get(ws.to);
+    if (!src || !dst || src.outputs.length === 0 || dst.inputs.length === 0) {
+      throw new Error(`Invalid wire "${ws.from} -> ${ws.to}" in preset "${preset.id}"`);
+    }
+    const outPort = src.outputs[0];
+    const inPort = dst.inputs[0];
+
+    let defaultBadge = bwLabel;
+    let defaultTone: DspWire['badgeTone'] = 'violet';
+    if (src.kind === 'rtl_source') {
+      defaultBadge = srLabel;
+      defaultTone = 'cyan';
+    } else if (src.kind === 'dc_agc' || src.kind === 'dc_blocker' || src.kind === 'iq_balancer' || src.kind === 'noise_blanker' || src.kind === 'squelch') {
+      defaultBadge = src.kind === 'squelch' ? 'Gated IQ' : 'IQ Stream';
+      defaultTone = 'emerald';
+    } else if (outPort.signalType === 'data' || src.category === 'decoder') {
+      defaultBadge = `${src.params.symbolRateBaud ?? 9600} bps`;
+      defaultTone = 'rose';
+    } else if (outPort.signalType === 'audio') {
+      defaultBadge = dst.kind === 'fft_waterfall' ? 'Audio Tap' : '48 kHz Audio';
+      defaultTone = 'indigo';
+    }
+
+    return {
+      id: `wire-${preset.id}-${idx + 1}`,
+      sourceNodeId: src.id,
+      sourcePortId: outPort.id,
+      targetNodeId: dst.id,
+      targetPortId: inPort.id,
+      badgeText: ws.badge ?? defaultBadge,
+      badgeTone: ws.tone ?? defaultTone,
+    };
+  });
+
+  return {
+    version: '1.2',
+    centerFreqHz: preset.centerFreqHz,
+    sampleRateHz: preset.sampleRateHz,
+    rfGainDb: 'auto',
+    bandwidthHz: preset.bandwidthHz,
+    centerOffsetHz: 0,
+    nodes,
+    wires,
+  };
+}
+
+export function createPresetPipelineGraph(preset: PresetConfig): DspGraphConfig {
+  const bw = preset.bandwidthHz;
+  switch (preset.id) {
+    case 'fm-broadcast-101':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.7 },
+          { key: 'bal', kind: 'iq_balancer', col: 1, row: 0.7 },
+          { key: 'fir', kind: 'freq_xlating_fir', col: 2, row: 0.7, params: { bandwidthHz: bw, centerOffsetHz: 0 } },
+          { key: 'wbfm', kind: 'wbfm_demod', col: 3, row: 0, params: { demodEnabled: true, deEmphasisUs: 0, stereoMode: false } },
+          { key: 'deemph', kind: 'fm_deemphasis', col: 4, row: 0, params: { deEmphasisUs: 50 } },
+          { key: 'stereo', kind: 'stereo_decoder', col: 5, row: 0, params: { stereoMode: true, deEmphasisUs: 50 } },
+          { key: 'lim', kind: 'audio_limiter', col: 6, row: 0, params: { limiterCeilingDb: -1 } },
+          { key: 'audio', kind: 'audio_sink', col: 7, row: 0, params: { volume: 65, audioSampleRate: 48000 } },
+          { key: 'rds', kind: 'rds_decoder', col: 3, row: 0.95 },
+          { key: 'smeter', kind: 's_meter', col: 3, row: 1.75 },
+          { key: 'fft', kind: 'fft_waterfall', col: 4, row: 1.1 },
+        ],
+        [
+          { from: 'src', to: 'bal' },
+          { from: 'bal', to: 'fir', badge: 'Balanced IQ', tone: 'emerald' },
+          { from: 'fir', to: 'wbfm' },
+          { from: 'wbfm', to: 'deemph', badge: 'MPX Baseband', tone: 'indigo' },
+          { from: 'deemph', to: 'stereo', badge: '50µs MPX', tone: 'indigo' },
+          { from: 'stereo', to: 'lim', badge: 'L/R Stereo', tone: 'indigo' },
+          { from: 'lim', to: 'audio', badge: '48 kHz Audio', tone: 'indigo' },
+          { from: 'fir', to: 'rds' },
+          { from: 'fir', to: 'smeter', badge: 'Channel RSSI', tone: 'violet' },
+          { from: 'fir', to: 'fft', badge: 'Channel IQ', tone: 'violet' },
+        ]
+      );
+
+    case 'fm-broadcast':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.6 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.6, params: { agcLevel: 54 } },
+          { key: 'fir', kind: 'freq_xlating_fir', col: 2, row: 0.5, params: { bandwidthHz: bw, centerOffsetHz: 0 } },
+          { key: 'wbfm', kind: 'wbfm_demod', col: 3, row: 0, params: { demodEnabled: true, deEmphasisUs: 75, stereoMode: true } },
+          { key: 'audio', kind: 'audio_sink', col: 4, row: 0, params: { volume: 65, audioSampleRate: 48000 } },
+          { key: 'rds', kind: 'rds_decoder', col: 3, row: 0.95 },
+          { key: 'rec', kind: 'iq_recorder', col: 2, row: 1.45, params: { recordingEnabled: false } },
+          { key: 'fft', kind: 'fft_waterfall', col: 4, row: 0.95 },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'fir' },
+          { from: 'fir', to: 'wbfm' },
+          { from: 'wbfm', to: 'audio' },
+          { from: 'fir', to: 'rds' },
+          { from: 'agc', to: 'rec', badge: '.cu8 Capture', tone: 'emerald' },
+          { from: 'wbfm', to: 'fft', badge: '48 kHz Audio', tone: 'indigo' },
+        ]
+      );
+
+    case 'fm-jakarta-963':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.6 },
+          { key: 'dcb', kind: 'dc_blocker', col: 1, row: 0.6 },
+          { key: 'ddc', kind: 'ddc_mixer', col: 2, row: 0.6, params: { ncoFreqHz: 0, decimationFactor: 8, bandwidthHz: bw } },
+          { key: 'wbfm', kind: 'wbfm_demod', col: 3, row: 0, params: { demodEnabled: true, deEmphasisUs: 50, stereoMode: true } },
+          { key: 'wiener', kind: 'wiener_nr', col: 4, row: 0, params: { nrStrength: 35 } },
+          { key: 'audio', kind: 'audio_sink', col: 5, row: 0 },
+          { key: 'smeter', kind: 's_meter', col: 3, row: 0.95 },
+          { key: 'avg', kind: 'spectrum_averaging', col: 3, row: 1.75, params: { avgFrames: 12 } },
+          { key: 'fft', kind: 'fft_waterfall', col: 4, row: 1.05 },
+        ],
+        [
+          { from: 'src', to: 'dcb' },
+          { from: 'dcb', to: 'ddc', badge: 'Zero-IF IQ', tone: 'emerald' },
+          { from: 'ddc', to: 'wbfm', badge: 'DDC 150 kHz', tone: 'violet' },
+          { from: 'wbfm', to: 'wiener' },
+          { from: 'wiener', to: 'audio' },
+          { from: 'ddc', to: 'smeter', badge: 'Channel RSSI', tone: 'violet' },
+          { from: 'ddc', to: 'avg', badge: '12-Frame EMA', tone: 'violet' },
+          { from: 'ddc', to: 'fft', badge: 'DDC Spectrum', tone: 'violet' },
+        ]
+      );
+
+    case 'fm-dx-885':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.5 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.5 },
+          { key: 'notch', kind: 'notch_filter', col: 2, row: 0.5, params: { notchFreqHz: 19000, notchQ: 20 } },
+          { key: 'afc', kind: 'afc_control', col: 3, row: 0.5, params: { afcTrackRangeKhz: 15 } },
+          { key: 'fir', kind: 'freq_xlating_fir', col: 4, row: 0.5, params: { bandwidthHz: bw, firTaps: 127, windowType: 'blackman' } },
+          { key: 'wbfm', kind: 'wbfm_demod', col: 5, row: 0, params: { demodEnabled: true, deEmphasisUs: 50, stereoMode: false } },
+          { key: 'dnr', kind: 'digital_nr', col: 6, row: 0, params: { nrStrength: 55 } },
+          { key: 'resamp', kind: 'resampler_farrow', col: 7, row: 0, params: { resampleRatio: 1.0 } },
+          { key: 'audio', kind: 'audio_sink', col: 8, row: 0 },
+          { key: 'fft', kind: 'fft_waterfall', col: 5, row: 1.0 },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'notch' },
+          { from: 'notch', to: 'afc', badge: 'Notched IQ', tone: 'emerald' },
+          { from: 'afc', to: 'fir', badge: 'AFC Centered', tone: 'violet' },
+          { from: 'fir', to: 'wbfm', badge: '100 kHz DX', tone: 'violet' },
+          { from: 'wbfm', to: 'dnr' },
+          { from: 'dnr', to: 'resamp' },
+          { from: 'resamp', to: 'audio', badge: '48 kHz Farrow', tone: 'indigo' },
+          { from: 'fir', to: 'fft', badge: '100 kHz IF', tone: 'violet' },
+        ]
+      );
+
+    case 'airband-tower':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.5 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.5 },
+          { key: 'nb', kind: 'noise_blanker', col: 2, row: 0.5, params: { nbThreshold: 4.0 } },
+          { key: 'fir', kind: 'freq_xlating_fir', col: 3, row: 0.5, params: { bandwidthHz: bw } },
+          { key: 'sq', kind: 'squelch', col: 4, row: 0, params: { thresholdDb: -48 } },
+          { key: 'am', kind: 'am_demod', col: 5, row: 0, params: { demodEnabled: true, amAgcEnabled: true } },
+          { key: 'af', kind: 'audio_filter', col: 6, row: 0, params: { audioHpfHz: 300, audioLpfHz: 3400 } },
+          { key: 'vad', kind: 'vad_detector', col: 7, row: 0, params: { vadThresholdDb: -44 } },
+          { key: 'audio', kind: 'audio_sink', col: 8, row: 0 },
+          { key: 'fft', kind: 'fft_waterfall', col: 4, row: 1.0 },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'nb' },
+          { from: 'nb', to: 'fir', badge: 'Impulse Clean', tone: 'emerald' },
+          { from: 'fir', to: 'sq' },
+          { from: 'sq', to: 'am' },
+          { from: 'am', to: 'af' },
+          { from: 'af', to: 'vad', badge: '300-3.4k Voice', tone: 'indigo' },
+          { from: 'vad', to: 'audio', badge: 'VAD Gated', tone: 'indigo' },
+          { from: 'fir', to: 'fft', badge: '12.5 kHz AM', tone: 'violet' },
+        ]
+      );
+
+    case 'airband-approach':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.6 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.6 },
+          { key: 'cic', kind: 'cic_filter', col: 2, row: 0.6, params: { cicStages: 3, decimationFactor: 16 } },
+          { key: 'nco', kind: 'nco_oscillator', col: 3, row: 0.6, params: { ncoFreqHz: 0 } },
+          { key: 'am', kind: 'am_demod', col: 4, row: 0, params: { demodEnabled: true, amAgcEnabled: true } },
+          { key: 'dnr', kind: 'digital_nr', col: 5, row: 0, params: { nrStrength: 45 } },
+          { key: 'lim', kind: 'audio_limiter', col: 6, row: 0, params: { limiterCeilingDb: -2 } },
+          { key: 'audio', kind: 'audio_sink', col: 7, row: 0 },
+          { key: 'smeter', kind: 's_meter', col: 4, row: 0.95 },
+          { key: 'fft', kind: 'fft_waterfall', col: 5, row: 1.0 },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'cic' },
+          { from: 'cic', to: 'nco', badge: '÷16 CIC IQ', tone: 'violet' },
+          { from: 'nco', to: 'am', badge: 'NCO Tuned', tone: 'violet' },
+          { from: 'am', to: 'dnr' },
+          { from: 'dnr', to: 'lim' },
+          { from: 'lim', to: 'audio' },
+          { from: 'cic', to: 'smeter', badge: 'CIC RSSI', tone: 'violet' },
+          { from: 'cic', to: 'fft', badge: 'CIC IQ', tone: 'violet' },
+        ]
+      );
+
+    case 'airband-guard':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.5 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.5 },
+          { key: 'fir', kind: 'freq_xlating_fir', col: 2, row: 0.5, params: { bandwidthHz: bw } },
+          { key: 'sq', kind: 'squelch', col: 3, row: 0, params: { thresholdDb: -50 } },
+          { key: 'sam', kind: 'sam_demod', col: 4, row: 0, params: { demodEnabled: true, samPllBwHz: 120, amAgcEnabled: true } },
+          { key: 'af', kind: 'audio_filter', col: 5, row: 0, params: { audioHpfHz: 300, audioLpfHz: 3400 } },
+          { key: 'audio', kind: 'audio_sink', col: 6, row: 0 },
+          { key: 'fft', kind: 'fft_waterfall', col: 3, row: 1.0 },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'fir' },
+          { from: 'fir', to: 'sq' },
+          { from: 'sq', to: 'sam' },
+          { from: 'sam', to: 'af', badge: 'PLL Sync AM', tone: 'indigo' },
+          { from: 'af', to: 'audio' },
+          { from: 'fir', to: 'fft', badge: '121.5 Guard', tone: 'violet' },
+        ]
+      );
+
+    case 'airband-ground':
+    case 'airband-atis':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.5 },
+          { key: 'dcb', kind: 'dc_blocker', col: 1, row: 0.5 },
+          { key: 'ddc', kind: 'ddc_mixer', col: 2, row: 0.5, params: { ncoFreqHz: 0, decimationFactor: 16, bandwidthHz: bw } },
+          { key: 'sam', kind: 'sam_demod', col: 3, row: 0, params: { demodEnabled: true, samPllBwHz: 100 } },
+          { key: 'wiener', kind: 'wiener_nr', col: 4, row: 0, params: { nrStrength: 50 } },
+          { key: 'audio', kind: 'audio_sink', col: 5, row: 0 },
+          { key: 'fft', kind: 'fft_waterfall', col: 3, row: 1.0 },
+        ],
+        [
+          { from: 'src', to: 'dcb' },
+          { from: 'dcb', to: 'ddc' },
+          { from: 'ddc', to: 'sam', badge: 'DDC 12.5 kHz', tone: 'violet' },
+          { from: 'sam', to: 'wiener' },
+          { from: 'wiener', to: 'audio' },
+          { from: 'ddc', to: 'fft', badge: 'DDC Baseband', tone: 'violet' },
+        ]
+      );
+
+    case 'airband-acars':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.6 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.6 },
+          { key: 'fir', kind: 'freq_xlating_fir', col: 2, row: 0.6, params: { bandwidthHz: bw } },
+          { key: 'mf', kind: 'matched_filter', col: 3, row: 0, params: { symbolRateBaud: 2400, rrcRollOff: 0.35 } },
+          { key: 'ted', kind: 'timing_recovery', col: 4, row: 0, params: { symbolRateBaud: 2400, tedAlgorithm: 'gardner' } },
+          { key: 'fsk', kind: 'fsk_msk_demod', col: 5, row: 0, params: { fskDeviationHz: 1200, symbolRateBaud: 2400 } },
+          { key: 'vit', kind: 'viterbi_fec', col: 6, row: 0, params: { fecRate: '1/2' } },
+          { key: 'env', kind: 'envelope_detector', col: 3, row: 0.9, params: { demodEnabled: true } },
+          { key: 'audio', kind: 'audio_sink', col: 4, row: 0.9 },
+          { key: 'fft', kind: 'fft_waterfall', col: 3, row: 1.75 },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'fir' },
+          { from: 'fir', to: 'mf', badge: '2400 RRC', tone: 'violet' },
+          { from: 'mf', to: 'ted' },
+          { from: 'ted', to: 'fsk' },
+          { from: 'fsk', to: 'vit', badge: '2400 MSK', tone: 'rose' },
+          { from: 'fir', to: 'env' },
+          { from: 'env', to: 'audio', badge: 'ACARS Tone', tone: 'indigo' },
+          { from: 'fir', to: 'fft', badge: 'ACARS 25k', tone: 'violet' },
+        ]
+      );
+
+    case 'noaa-15-apt':
+    case 'noaa-18-apt':
+    case 'noaa-19-apt':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.6 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.6 },
+          { key: 'afc', kind: 'afc_control', col: 2, row: 0.6, params: { afcTrackRangeKhz: 8 } },
+          { key: 'fir', kind: 'freq_xlating_fir', col: 3, row: 0.6, params: { bandwidthHz: bw } },
+          { key: 'nfm', kind: 'nfm_demod', col: 4, row: 0, params: { demodEnabled: true, nfmDeviationHz: 12500, deEmphasisUs: 0 } },
+          { key: 'apt', kind: 'noaa_apt_decoder', col: 5, row: 0, params: { aptChannelMode: 'APT_AB' } },
+          { key: 'map', kind: 'geo_map_tracker', col: 6, row: 0, params: { trackerMode: 'noaa', stationLat: -6.2088, stationLon: 106.8456, mapRangeKm: 1200 } },
+          { key: 'audio', kind: 'audio_sink', col: 5, row: 0.95 },
+          { key: 'smeter', kind: 's_meter', col: 4, row: 0.95 },
+          { key: 'fft', kind: 'fft_waterfall', col: 4, row: 1.7 },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'afc' },
+          { from: 'afc', to: 'fir', badge: 'Doppler Track', tone: 'violet' },
+          { from: 'fir', to: 'nfm' },
+          { from: 'nfm', to: 'apt', badge: '2400 Hz APT', tone: 'indigo' },
+          { from: 'apt', to: 'map', badge: 'APT Pass', tone: 'rose' },
+          { from: 'nfm', to: 'audio' },
+          { from: 'fir', to: 'smeter', badge: 'Sat RSSI', tone: 'violet' },
+          { from: 'fir', to: 'fft', badge: '40 kHz Sat', tone: 'violet' },
+        ]
+      );
+
+    case 'meteor-m2-lrpt':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.5 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.5 },
+          { key: 'fir', kind: 'freq_xlating_fir', col: 2, row: 0.5, params: { bandwidthHz: bw } },
+          { key: 'mf', kind: 'matched_filter', col: 3, row: 0, params: { symbolRateBaud: 72000, rrcRollOff: 0.6 } },
+          { key: 'costas', kind: 'pll_costas', col: 4, row: 0, params: { pskOrder: 'QPSK', pllLoopBwHz: 250 } },
+          { key: 'ted', kind: 'timing_recovery', col: 5, row: 0, params: { symbolRateBaud: 72000, tedAlgorithm: 'gardner' } },
+          { key: 'psk', kind: 'psk_qam_demod', col: 6, row: 0, params: { pskOrder: 'QPSK', symbolRateBaud: 72000 } },
+          { key: 'vit', kind: 'viterbi_fec', col: 7, row: 0, params: { fecRate: '1/2' } },
+          { key: 'lfsr', kind: 'descrambler_lfsr', col: 8, row: 0, params: { lfsrPoly: 'DVB' } },
+          { key: 'map', kind: 'geo_map_tracker', col: 9, row: 0, params: { trackerMode: 'noaa', stationLat: -6.2088, stationLon: 106.8456, mapRangeKm: 1400 } },
+          { key: 'fft', kind: 'fft_waterfall', col: 3, row: 1.0 },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'fir' },
+          { from: 'fir', to: 'mf', badge: '120 kHz LRPT', tone: 'violet' },
+          { from: 'mf', to: 'costas', badge: 'RRC IQ', tone: 'emerald' },
+          { from: 'costas', to: 'ted', badge: 'QPSK Locked', tone: 'violet' },
+          { from: 'ted', to: 'psk', badge: '72 ksps', tone: 'violet' },
+          { from: 'psk', to: 'vit', badge: '72 kbps', tone: 'rose' },
+          { from: 'vit', to: 'lfsr', badge: 'Viterbi 1/2', tone: 'rose' },
+          { from: 'lfsr', to: 'map', badge: 'LRPT Track', tone: 'rose' },
+          { from: 'fir', to: 'fft', badge: 'LRPT QPSK', tone: 'violet' },
+        ]
+      );
+
+    case 'aprs-vhf':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.5 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.5 },
+          { key: 'fir', kind: 'freq_xlating_fir', col: 2, row: 0.5, params: { bandwidthHz: bw } },
+          { key: 'mf', kind: 'matched_filter', col: 3, row: 0, params: { symbolRateBaud: 1200 } },
+          { key: 'fsk', kind: 'fsk_msk_demod', col: 4, row: 0, params: { fskDeviationHz: 2200, symbolRateBaud: 1200 } },
+          { key: 'quad', kind: 'quadrature_demod', col: 3, row: 0.85, params: { demodEnabled: true, nfmDeviationHz: 5000 } },
+          { key: 'audio', kind: 'audio_sink', col: 4, row: 0.85 },
+          { key: 'fft', kind: 'fft_waterfall', col: 3, row: 1.7 },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'fir' },
+          { from: 'fir', to: 'mf' },
+          { from: 'mf', to: 'fsk', badge: '1200 AFSK', tone: 'emerald' },
+          { from: 'fir', to: 'quad' },
+          { from: 'quad', to: 'audio', badge: 'Packet Audio', tone: 'indigo' },
+          { from: 'fir', to: 'fft', badge: '15 kHz APRS', tone: 'violet' },
+        ]
+      );
+
+    case 'ham-2m-repeater':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.6 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.6 },
+          { key: 'pfb', kind: 'pfb_channelizer', col: 2, row: 0.6, params: { pfbChannels: 8, bandwidthHz: bw, pfbSelectedChannel: 4 } },
+          { key: 'sq', kind: 'squelch', col: 3, row: 0, params: { thresholdDb: -50 } },
+          { key: 'nfm', kind: 'nfm_demod', col: 4, row: 0, params: { demodEnabled: true, nfmDeviationHz: 5000, deEmphasisUs: 75 } },
+          { key: 'af', kind: 'audio_filter', col: 5, row: 0, params: { audioHpfHz: 300, audioLpfHz: 3400 } },
+          { key: 'audio', kind: 'audio_sink', col: 6, row: 0 },
+          { key: 'ctcss', kind: 'ctcss_dcs_decoder', col: 5, row: 0.85 },
+          { key: 'dtmf', kind: 'dtmf_decoder', col: 5, row: 1.55 },
+          { key: 'smeter', kind: 's_meter', col: 3, row: 0.95 },
+          { key: 'fft', kind: 'fft_waterfall', col: 3, row: 1.75 },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'pfb' },
+          { from: 'pfb', to: 'sq', badge: 'PFB Ch 4', tone: 'violet' },
+          { from: 'sq', to: 'nfm' },
+          { from: 'nfm', to: 'af' },
+          { from: 'af', to: 'audio' },
+          { from: 'nfm', to: 'ctcss', badge: 'Sub-Audible PL', tone: 'indigo' },
+          { from: 'nfm', to: 'dtmf', badge: 'DTMF Tones', tone: 'indigo' },
+          { from: 'pfb', to: 'smeter', badge: 'PFB RSSI', tone: 'violet' },
+          { from: 'pfb', to: 'fft', badge: 'PFB Channel', tone: 'violet' },
+        ]
+      );
+
+    case 'iss-aprs':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.5 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.5 },
+          { key: 'afc', kind: 'afc_control', col: 2, row: 0.5, params: { afcTrackRangeKhz: 10 } },
+          { key: 'fir', kind: 'freq_xlating_fir', col: 3, row: 0.5, params: { bandwidthHz: bw } },
+          { key: 'ted', kind: 'timing_recovery', col: 4, row: 0, params: { symbolRateBaud: 1200 } },
+          { key: 'fsk', kind: 'fsk_msk_demod', col: 5, row: 0, params: { symbolRateBaud: 1200, fskDeviationHz: 2400 } },
+          { key: 'lfsr', kind: 'descrambler_lfsr', col: 6, row: 0, params: { lfsrPoly: 'G3RUH' } },
+          { key: 'nfm', kind: 'nfm_demod', col: 4, row: 0.85, params: { demodEnabled: true, nfmDeviationHz: 5000 } },
+          { key: 'audio', kind: 'audio_sink', col: 5, row: 0.85 },
+          { key: 'fft', kind: 'fft_waterfall', col: 4, row: 1.7 },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'afc' },
+          { from: 'afc', to: 'fir', badge: 'ISS Doppler', tone: 'violet' },
+          { from: 'fir', to: 'ted' },
+          { from: 'ted', to: 'fsk' },
+          { from: 'fsk', to: 'lfsr', badge: 'AX.25 Bits', tone: 'rose' },
+          { from: 'fir', to: 'nfm' },
+          { from: 'nfm', to: 'audio' },
+          { from: 'fir', to: 'fft', badge: '145.825 MHz', tone: 'violet' },
+        ]
+      );
+
+    case 'ham-2m':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.5 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.5 },
+          { key: 'cordic', kind: 'cordic_rotator', col: 2, row: 0.5 },
+          { key: 'fir', kind: 'freq_xlating_fir', col: 3, row: 0.5, params: { bandwidthHz: bw } },
+          { key: 'sq', kind: 'squelch', col: 4, row: 0, params: { thresholdDb: -48 } },
+          { key: 'nfm', kind: 'nfm_demod', col: 5, row: 0, params: { demodEnabled: true, nfmDeviationHz: 5000, deEmphasisUs: 75 } },
+          { key: 'dnr', kind: 'digital_nr', col: 6, row: 0, params: { nrStrength: 45 } },
+          { key: 'lim', kind: 'audio_limiter', col: 7, row: 0 },
+          { key: 'audio', kind: 'audio_sink', col: 8, row: 0 },
+          { key: 'fft', kind: 'fft_waterfall', col: 4, row: 1.0 },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'cordic' },
+          { from: 'cordic', to: 'fir', badge: 'CORDIC IQ', tone: 'violet' },
+          { from: 'fir', to: 'sq' },
+          { from: 'sq', to: 'nfm' },
+          { from: 'nfm', to: 'dnr' },
+          { from: 'dnr', to: 'lim' },
+          { from: 'lim', to: 'audio' },
+          { from: 'fir', to: 'fft', badge: '2m Simplex', tone: 'violet' },
+        ]
+      );
+
+    case 'pocsag-pager':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.5 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.5 },
+          { key: 'decim', kind: 'decimation', col: 2, row: 0.5, params: { decimationFactor: 8 } },
+          { key: 'mf', kind: 'matched_filter', col: 3, row: 0, params: { symbolRateBaud: 1200 } },
+          { key: 'ted', kind: 'timing_recovery', col: 4, row: 0, params: { symbolRateBaud: 1200 } },
+          { key: 'fsk', kind: 'fsk_msk_demod', col: 5, row: 0, params: { fskDeviationHz: 4500, symbolRateBaud: 1200 } },
+          { key: 'vit', kind: 'viterbi_fec', col: 6, row: 0, params: { fecRate: '1/2' } },
+          { key: 'fft', kind: 'fft_waterfall', col: 3, row: 0.95 },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'decim' },
+          { from: 'decim', to: 'mf', badge: '÷8 Decimated', tone: 'violet' },
+          { from: 'mf', to: 'ted' },
+          { from: 'ted', to: 'fsk' },
+          { from: 'fsk', to: 'vit', badge: 'POCSAG Bits', tone: 'rose' },
+          { from: 'decim', to: 'fft', badge: 'Pager Band', tone: 'violet' },
+        ]
+      );
+
+    case 'marine-dsc-70':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.5 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.5 },
+          { key: 'cic', kind: 'cic_filter', col: 2, row: 0.5, params: { cicStages: 3, decimationFactor: 8 } },
+          { key: 'eq', kind: 'adaptive_equalizer', col: 3, row: 0, params: { eqTaps: 15, eqStepMu: 0.02 } },
+          { key: 'fsk', kind: 'fsk_msk_demod', col: 4, row: 0, params: { fskDeviationHz: 1700, symbolRateBaud: 1200 } },
+          { key: 'quad', kind: 'quadrature_demod', col: 3, row: 0.85, params: { demodEnabled: true, nfmDeviationHz: 2500 } },
+          { key: 'audio', kind: 'audio_sink', col: 4, row: 0.85 },
+          { key: 'fft', kind: 'fft_waterfall', col: 3, row: 1.7 },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'cic' },
+          { from: 'cic', to: 'eq', badge: '÷8 CIC IQ', tone: 'violet' },
+          { from: 'eq', to: 'fsk', badge: 'LMS Equalized', tone: 'violet' },
+          { from: 'cic', to: 'quad' },
+          { from: 'quad', to: 'audio', badge: 'DSC Monitor', tone: 'indigo' },
+          { from: 'cic', to: 'fft', badge: 'Ch 70 DSC', tone: 'violet' },
+        ]
+      );
+
+    case 'marine-ch16':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.6 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.6 },
+          { key: 'fir', kind: 'freq_xlating_fir', col: 2, row: 0.6, params: { bandwidthHz: bw } },
+          { key: 'sq', kind: 'squelch', col: 3, row: 0, params: { thresholdDb: -48 } },
+          { key: 'nfm', kind: 'nfm_demod', col: 4, row: 0, params: { demodEnabled: true, nfmDeviationHz: 5000, deEmphasisUs: 75 } },
+          { key: 'dnr', kind: 'digital_nr', col: 5, row: 0, params: { nrStrength: 45 } },
+          { key: 'vad', kind: 'vad_detector', col: 6, row: 0, params: { vadThresholdDb: -42 } },
+          { key: 'audio', kind: 'audio_sink', col: 7, row: 0 },
+          { key: 'smeter', kind: 's_meter', col: 3, row: 0.95 },
+          { key: 'fft', kind: 'fft_waterfall', col: 4, row: 1.0 },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'fir' },
+          { from: 'fir', to: 'sq' },
+          { from: 'sq', to: 'nfm' },
+          { from: 'nfm', to: 'dnr' },
+          { from: 'dnr', to: 'vad' },
+          { from: 'vad', to: 'audio' },
+          { from: 'fir', to: 'smeter', badge: 'Ch 16 RSSI', tone: 'violet' },
+          { from: 'fir', to: 'fft', badge: 'Marine Ch 16', tone: 'violet' },
+        ]
+      );
+
+    case 'ais-marine-a':
+    case 'ais-marine-b': {
+      const aisCh = Math.abs(preset.centerFreqHz - 162_025_000) < 15_000 ? 'B_162.025' : 'A_161.975';
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.55 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.55 },
+          { key: 'fir', kind: 'freq_xlating_fir', col: 2, row: 0.55, params: { bandwidthHz: bw } },
+          { key: 'mf', kind: 'matched_filter', col: 3, row: 0, params: { symbolRateBaud: 9600, rrcRollOff: 0.35 } },
+          { key: 'ais', kind: 'ais_decoder', col: 4, row: 0, params: { aisChannel: aisCh, symbolRateBaud: 9600 } },
+          { key: 'map', kind: 'geo_map_tracker', col: 5, row: 0, params: { trackerMode: 'ais', stationLat: -6.2088, stationLon: 106.8456, mapRangeKm: 120 } },
+          { key: 'nfm', kind: 'nfm_demod', col: 3, row: 0.95, params: { demodEnabled: false, nfmDeviationHz: 5000, deEmphasisUs: 0 } },
+          { key: 'audio', kind: 'audio_sink', col: 4, row: 0.95 },
+          { key: 'fft', kind: 'fft_waterfall', col: 2, row: 1.55 },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'fir' },
+          { from: 'fir', to: 'mf', badge: '9600 GMSK', tone: 'violet' },
+          { from: 'mf', to: 'ais', badge: 'Matched IQ', tone: 'emerald' },
+          { from: 'ais', to: 'map', badge: 'AIS Vessels', tone: 'rose' },
+          { from: 'fir', to: 'nfm' },
+          { from: 'nfm', to: 'audio' },
+          { from: 'agc', to: 'fft', badge: 'RF IQ', tone: 'emerald' },
+        ]
+      );
+    }
+
+    case 'noaa-wx':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.5 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.5 },
+          { key: 'fir', kind: 'freq_xlating_fir', col: 2, row: 0.5, params: { bandwidthHz: bw } },
+          { key: 'nfm', kind: 'nfm_demod', col: 3, row: 0, params: { demodEnabled: true, nfmDeviationHz: 5000, deEmphasisUs: 75 } },
+          { key: 'af', kind: 'audio_filter', col: 4, row: 0, params: { audioHpfHz: 300, audioLpfHz: 3400 } },
+          { key: 'lim', kind: 'audio_limiter', col: 5, row: 0 },
+          { key: 'audio', kind: 'audio_sink', col: 6, row: 0 },
+          { key: 'fft', kind: 'fft_waterfall', col: 3, row: 1.0 },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'fir' },
+          { from: 'fir', to: 'nfm' },
+          { from: 'nfm', to: 'af' },
+          { from: 'af', to: 'lim' },
+          { from: 'lim', to: 'audio' },
+          { from: 'fir', to: 'fft', badge: 'NOAA WX', tone: 'violet' },
+        ]
+      );
+
+    case 'ism-315':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.5 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.5 },
+          { key: 'fir', kind: 'freq_xlating_fir', col: 2, row: 0.5, params: { bandwidthHz: bw } },
+          { key: 'env', kind: 'envelope_detector', col: 3, row: 0, params: { demodEnabled: true, amAgcEnabled: true } },
+          { key: 'audio', kind: 'audio_sink', col: 4, row: 0 },
+          { key: 'rec', kind: 'iq_recorder', col: 3, row: 0.85, params: { recordingEnabled: false } },
+          { key: 'fft', kind: 'fft_waterfall', col: 2, row: 1.5 },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'fir' },
+          { from: 'fir', to: 'env', badge: '50 kHz OOK', tone: 'violet' },
+          { from: 'env', to: 'audio', badge: 'ASK Bursts', tone: 'indigo' },
+          { from: 'fir', to: 'rec', badge: 'Record Burst', tone: 'violet' },
+          { from: 'agc', to: 'fft', badge: '315 MHz ISM', tone: 'emerald' },
+        ]
+      );
+
+    case 'ham-70cm':
+    case 'hf-40m-ssb': {
+      const sideband = preset.id === 'hf-40m-ssb' ? 'LSB' : 'USB';
+      const cwHz = preset.id === 'hf-40m-ssb' ? 750 : 700;
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.5 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.5 },
+          { key: 'cordic', kind: 'cordic_rotator', col: 2, row: 0.5 },
+          { key: 'fir', kind: 'freq_xlating_fir', col: 3, row: 0.5, params: { bandwidthHz: Math.min(bw, 3600) } },
+          { key: 'bfo', kind: 'bfo_oscillator', col: 4, row: 0, params: { bfoOffsetHz: cwHz } },
+          { key: 'hilb', kind: 'hilbert_transform', col: 5, row: 0, params: { firTaps: 63 } },
+          { key: 'ssb', kind: 'ssb_weaver_demod', col: 6, row: 0, params: { demodEnabled: true, ssbSideband: sideband, bfoOffsetHz: 0 } },
+          { key: 'cw', kind: 'cw_peak_filter', col: 7, row: 0, params: { cwPeakFreqHz: cwHz, cwPeakQ: 10 } },
+          { key: 'wiener', kind: 'wiener_nr', col: 8, row: 0, params: { nrStrength: 50 } },
+          { key: 'audio', kind: 'audio_sink', col: 9, row: 0 },
+          { key: 'fft', kind: 'fft_waterfall', col: 4, row: 1.0 },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'cordic' },
+          { from: 'cordic', to: 'fir' },
+          { from: 'fir', to: 'bfo', badge: `${sideband} Passband`, tone: 'violet' },
+          { from: 'bfo', to: 'hilb', badge: 'BFO Shift', tone: 'violet' },
+          { from: 'hilb', to: 'ssb', badge: '90° Analytic', tone: 'violet' },
+          { from: 'ssb', to: 'cw', badge: `${sideband} Audio`, tone: 'indigo' },
+          { from: 'cw', to: 'wiener', badge: `${cwHz} Hz Peak`, tone: 'emerald' },
+          { from: 'wiener', to: 'audio' },
+          { from: 'fir', to: 'fft', badge: 'SSB IF', tone: 'violet' },
+        ]
+      );
+    }
+
+    case 'hf-sw-am':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.6 },
+          { key: 'dcb', kind: 'dc_blocker', col: 1, row: 0.6 },
+          { key: 'afc', kind: 'afc_control', col: 2, row: 0.6, params: { afcTrackRangeKhz: 5 } },
+          { key: 'fir', kind: 'freq_xlating_fir', col: 3, row: 0.6, params: { bandwidthHz: bw } },
+          { key: 'notch', kind: 'notch_filter', col: 4, row: 0, params: { notchFreqHz: 5000, notchQ: 22 } },
+          { key: 'sam', kind: 'sam_demod', col: 5, row: 0, params: { demodEnabled: true, samPllBwHz: 120, amAgcEnabled: true } },
+          { key: 'dnr', kind: 'digital_nr', col: 6, row: 0, params: { nrStrength: 40 } },
+          { key: 'audio', kind: 'audio_sink', col: 7, row: 0 },
+          { key: 'smeter', kind: 's_meter', col: 4, row: 0.9 },
+          { key: 'fft', kind: 'fft_waterfall', col: 4, row: 1.65 },
+        ],
+        [
+          { from: 'src', to: 'dcb' },
+          { from: 'dcb', to: 'afc' },
+          { from: 'afc', to: 'fir' },
+          { from: 'fir', to: 'notch' },
+          { from: 'notch', to: 'sam', badge: 'Carrier Notch', tone: 'emerald' },
+          { from: 'sam', to: 'dnr' },
+          { from: 'dnr', to: 'audio' },
+          { from: 'fir', to: 'smeter', badge: 'SW RSSI', tone: 'violet' },
+          { from: 'fir', to: 'fft', badge: '10 kHz SW', tone: 'violet' },
+        ]
+      );
+
+    case 'ism-433':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.55 },
+          { key: 'dcb', kind: 'dc_blocker', col: 1, row: 0.55 },
+          { key: 'nb', kind: 'noise_blanker', col: 2, row: 0.55, params: { nbThreshold: 4.5 } },
+          { key: 'decim', kind: 'decimation', col: 3, row: 0.55, params: { decimationFactor: 4 } },
+          { key: 'env', kind: 'envelope_detector', col: 4, row: 0, params: { demodEnabled: true } },
+          { key: 'vad', kind: 'vad_detector', col: 5, row: 0, params: { vadThresholdDb: -40 } },
+          { key: 'audio', kind: 'audio_sink', col: 6, row: 0 },
+          { key: 'rec', kind: 'iq_recorder', col: 4, row: 0.85, params: { recordingEnabled: false } },
+          { key: 'fft', kind: 'fft_waterfall', col: 3, row: 1.55 },
+        ],
+        [
+          { from: 'src', to: 'dcb' },
+          { from: 'dcb', to: 'nb' },
+          { from: 'nb', to: 'decim' },
+          { from: 'decim', to: 'env', badge: '÷4 ASK IQ', tone: 'violet' },
+          { from: 'env', to: 'vad' },
+          { from: 'vad', to: 'audio' },
+          { from: 'decim', to: 'rec', badge: 'Record Sensor', tone: 'violet' },
+          { from: 'nb', to: 'fft', badge: '433.92 ISM', tone: 'emerald' },
+        ]
+      );
+
+    case 'pmr446':
+    case 'frs-gmrs':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.55 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.55 },
+          { key: 'pfb', kind: 'pfb_channelizer', col: 2, row: 0.55, params: { pfbChannels: 8, bandwidthHz: bw, pfbSelectedChannel: 4 } },
+          { key: 'sq', kind: 'squelch', col: 3, row: 0, params: { thresholdDb: -48 } },
+          { key: 'nfm', kind: 'nfm_demod', col: 4, row: 0, params: { demodEnabled: true, nfmDeviationHz: 2500, deEmphasisUs: 75 } },
+          { key: 'af', kind: 'audio_filter', col: 5, row: 0, params: { audioHpfHz: 300, audioLpfHz: 3400 } },
+          { key: 'audio', kind: 'audio_sink', col: 6, row: 0 },
+          { key: 'ctcss', kind: 'ctcss_dcs_decoder', col: 5, row: 0.85 },
+          { key: 'fft', kind: 'fft_waterfall', col: 3, row: 1.1 },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'pfb' },
+          { from: 'pfb', to: 'sq', badge: '8-Ch PFB', tone: 'violet' },
+          { from: 'sq', to: 'nfm' },
+          { from: 'nfm', to: 'af' },
+          { from: 'af', to: 'audio' },
+          { from: 'nfm', to: 'ctcss', badge: 'Privacy PL', tone: 'indigo' },
+          { from: 'pfb', to: 'fft', badge: '12.5 kHz Ch', tone: 'violet' },
+        ]
+      );
+
+    case 'ism-868':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.5 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.5 },
+          { key: 'win', kind: 'windowing', col: 2, row: 0, params: { windowType: 'blackman' } },
+          { key: 'fftproc', kind: 'fft_ifft', col: 3, row: 0, params: { fftSize: 2048, windowType: 'hann' } },
+          { key: 'duc', kind: 'duc_upconverter', col: 4, row: 0, params: { ncoFreqHz: 100000, interpolationFactor: 4 } },
+          { key: 'interp', kind: 'interpolation', col: 5, row: 0, params: { interpolationFactor: 4 } },
+          { key: 'fft', kind: 'fft_waterfall', col: 6, row: 0 },
+          { key: 'rec', kind: 'iq_recorder', col: 2, row: 1.0, params: { recordingEnabled: false } },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'win' },
+          { from: 'win', to: 'fftproc', badge: 'Windowed IQ', tone: 'violet' },
+          { from: 'fftproc', to: 'duc', badge: '2048-pt FFT', tone: 'violet' },
+          { from: 'duc', to: 'interp', badge: '+100 kHz IF', tone: 'violet' },
+          { from: 'interp', to: 'fft', badge: '×4 Upsampled', tone: 'violet' },
+          { from: 'agc', to: 'rec', badge: 'LoRa Capture', tone: 'emerald' },
+        ]
+      );
+
+    case 'ism-915':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.55 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.55 },
+          { key: 'decim', kind: 'decimation', col: 2, row: 0.55, params: { decimationFactor: 4 } },
+          { key: 'eq', kind: 'adaptive_equalizer', col: 3, row: 0, params: { eqTaps: 15, eqStepMu: 0.02 } },
+          { key: 'costas', kind: 'pll_costas', col: 4, row: 0, params: { pskOrder: 'QPSK', pllLoopBwHz: 150 } },
+          { key: 'psk', kind: 'psk_qam_demod', col: 5, row: 0, params: { pskOrder: 'QPSK', symbolRateBaud: 9600 } },
+          { key: 'lfsr', kind: 'descrambler_lfsr', col: 6, row: 0, params: { lfsrPoly: 'G3RUH' } },
+          { key: 'smeter', kind: 's_meter', col: 3, row: 0.85 },
+          { key: 'fft', kind: 'fft_waterfall', col: 3, row: 1.6 },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'decim' },
+          { from: 'decim', to: 'eq', badge: '÷4 IQ', tone: 'violet' },
+          { from: 'eq', to: 'costas', badge: 'LMS Equalized', tone: 'violet' },
+          { from: 'costas', to: 'psk', badge: 'QPSK Carrier', tone: 'violet' },
+          { from: 'psk', to: 'lfsr', badge: '9600 bps', tone: 'rose' },
+          { from: 'decim', to: 'smeter', badge: '915 RSSI', tone: 'violet' },
+          { from: 'decim', to: 'fft', badge: '915 Telemetry', tone: 'violet' },
+        ]
+      );
+
+    case 'adsb-1090':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.55 },
+          { key: 'agc', kind: 'dc_agc', col: 1, row: 0.55, params: { agcLevel: 60 } },
+          { key: 'nb', kind: 'noise_blanker', col: 2, row: 0.55, params: { nbThreshold: 5.5 } },
+          { key: 'adsb', kind: 'adsb_decoder', col: 3, row: 0, params: { adsbMinSnrDb: 6 } },
+          { key: 'map', kind: 'geo_map_tracker', col: 4, row: 0, params: { trackerMode: 'adsb', stationLat: -6.2088, stationLon: 106.8456, mapRangeKm: 300 } },
+          { key: 'smeter', kind: 's_meter', col: 3, row: 0.85 },
+          { key: 'fft', kind: 'fft_waterfall', col: 3, row: 1.6 },
+        ],
+        [
+          { from: 'src', to: 'agc' },
+          { from: 'agc', to: 'nb' },
+          { from: 'nb', to: 'adsb', badge: '1090 Mode-S', tone: 'emerald' },
+          { from: 'adsb', to: 'map', badge: 'ADS-B Tracks', tone: 'rose' },
+          { from: 'nb', to: 'smeter', badge: '2.4 MHz RSSI', tone: 'emerald' },
+          { from: 'nb', to: 'fft', badge: '1090 MHz RF', tone: 'emerald' },
+        ]
+      );
+
+    case 'hydrogen-1420':
+      return buildPresetGraphSpec(
+        preset,
+        [
+          { key: 'src', kind: 'rtl_source', col: 0, row: 0.5 },
+          { key: 'dcb', kind: 'dc_blocker', col: 1, row: 0.5 },
+          { key: 'bal', kind: 'iq_balancer', col: 2, row: 0.5 },
+          { key: 'zoom', kind: 'zoom_fft', col: 3, row: 0.5, params: { zoomSpanKhz: 50, fftSize: 2048 } },
+          { key: 'win', kind: 'windowing', col: 4, row: 0, params: { windowType: 'blackman' } },
+          { key: 'fftproc', kind: 'fft_ifft', col: 5, row: 0, params: { fftSize: 2048, windowType: 'blackman' } },
+          { key: 'avg', kind: 'spectrum_averaging', col: 6, row: 0, params: { avgFrames: 32 } },
+          { key: 'fft', kind: 'fft_waterfall', col: 4, row: 0.95 },
+        ],
+        [
+          { from: 'src', to: 'dcb' },
+          { from: 'dcb', to: 'bal' },
+          { from: 'bal', to: 'zoom', badge: 'Balanced IQ', tone: 'emerald' },
+          { from: 'zoom', to: 'win', badge: '50 kHz Zoom', tone: 'violet' },
+          { from: 'win', to: 'fftproc' },
+          { from: 'fftproc', to: 'avg', badge: '32-Frame Int', tone: 'violet' },
+          { from: 'zoom', to: 'fft', badge: '1420.4 MHz H-I', tone: 'violet' },
+        ]
+      );
+
+    default:
+      return createProjectTemplateGraph(
+        preset.pipelineTemplate ?? 'wbfm_rds',
+        preset.centerFreqHz,
+        preset.sampleRateHz,
+        preset.bandwidthHz
+      );
+  }
 }
 

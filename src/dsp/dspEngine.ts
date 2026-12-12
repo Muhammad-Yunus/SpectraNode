@@ -2495,7 +2495,12 @@ export class DspProcessor {
       }
     }
 
-    const targets = Array.from(this.trackerTargets.values());
+    const targets = Array.from(this.trackerTargets.values()).filter((tgt) => {
+      if (activeMode === 'adsb') return tgt.kind === 'aircraft';
+      if (activeMode === 'ais') return tgt.kind === 'vessel';
+      if (activeMode === 'noaa') return tgt.kind === 'satellite';
+      return false;
+    });
     let statusText = 'Standby — connect decoder block';
     if (squelched) {
       statusText = 'Squelched (below threshold)';

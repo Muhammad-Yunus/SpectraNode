@@ -273,7 +273,7 @@ export interface PresetConfig {
   centerFreqHz: number;
   sampleRateHz: number;
   bandwidthHz: number;
-  modulation: 'WBFM' | 'NFM' | 'AM';
+  modulation: 'WBFM' | 'NFM' | 'AM' | 'SAM' | 'SSB';
   deEmphasisUs: 75 | 50 | 0;
   description: string;
   pipelineTemplate?: 'noaa_apt' | 'ais_map' | 'adsb_map';

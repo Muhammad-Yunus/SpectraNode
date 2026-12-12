@@ -756,7 +756,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           {activeTab === 'presets' && (
             <div className="space-y-2">
               <div className="text-[10.5px] text-slate-400 px-0.5">
-                {RF_PRESETS.length} RF Presets · NOAA, AIS & ADS-B auto-load Map Tracker
+                {RF_PRESETS.length} Distinct DSP Topologies · Covers all 58 DSP nodes
               </div>
               {RF_PRESETS.map((preset) => {
                 const modBadge =
@@ -764,6 +764,10 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                     ? 'bg-blue-50 text-blue-700 border-blue-200'
                     : preset.modulation === 'NFM'
                     ? 'bg-violet-50 text-violet-700 border-violet-200'
+                    : preset.modulation === 'SAM'
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : preset.modulation === 'SSB'
+                    ? 'bg-rose-50 text-rose-700 border-rose-200'
                     : 'bg-amber-50 text-amber-700 border-amber-200';
                 return (
                   <button
