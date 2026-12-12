@@ -1,17 +1,23 @@
 import React, { useRef, useState } from 'react';
-import { LayoutGrid, SlidersHorizontal, ZoomIn, ZoomOut } from 'lucide-react';
+import { ChevronLeft, ChevronRight, LayoutGrid, SlidersHorizontal, ZoomIn, ZoomOut } from 'lucide-react';
 
 interface FrequencyRulerProps {
   centerFreqHz: number;
   centerOffsetHz: number;
   bandwidthHz: number;
   showGrid: boolean;
-  onChangeOffset: (offsetHz: number) => void;
-  onChangeBandwidth: (bwHz: number) => void;
+  onChangeFreqHz: (hz: number) => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
   onAutoLayout: () => void;
   onToggleGrid: () => void;
+}
+
+const MIN_RTL_FREQ_HZ = 24_000_000;
+const MAX_RTL_FREQ_HZ = 1_766_000_000;
+
+function clampFreq(hz: number): number {
+  return Math.max(MIN_RTL_FREQ_HZ, Math.min(MAX_RTL_FREQ_HZ, Math.round(hz)));
 }
 
 export const FrequencyRuler: React.FC<FrequencyRulerProps> = ({
@@ -19,84 +25,117 @@ export const FrequencyRuler: React.FC<FrequencyRulerProps> = ({
   centerOffsetHz,
   bandwidthHz,
   showGrid,
-  onChangeOffset,
-  onChangeBandwidth,
+  onChangeFreqHz,
   onZoomIn,
   onZoomOut,
   onAutoLayout,
   onToggleGrid,
 }) => {
   const trackRef = useRef<HTMLDivElement | null>(null);
-  const [dragMode, setDragMode] = useState<'center' | 'left' | 'right' | null>(null);
+  const [dragState, setDragState] = useState<{
+    startX: number;
+    startFreqHz: number;
+    moved: boolean;
+  } | null>(null);
+  const [hoverFreqHz, setHoverFreqHz] = useState<{ hz: number; pct: number } | null>(null);
 
-  // Visible span across the ruler: +/- 320 kHz (0.64 MHz total, centered so 104.1..104.5 sit nicely)
-  const totalSpanHz = 660000;
+  // Quick frequency ruler window: 2.0 MHz visible span (+/- 1.0 MHz around centerFreqHz)
+  const totalSpanHz = 2_000_000;
   const minFreqHz = centerFreqHz - totalSpanHz / 2;
   const maxFreqHz = centerFreqHz + totalSpanHz / 2;
 
   const freqToPct = (hz: number) => ((hz - minFreqHz) / totalSpanHz) * 100;
 
-  const handleMouseMove = (e: React.MouseEvent) => {
-    if (!dragMode || !trackRef.current) return;
-    const rect = trackRef.current.getBoundingClientRect();
-    const ratio = Math.max(0.05, Math.min(0.95, (e.clientX - rect.left) / rect.width));
-    const pointerHz = minFreqHz + ratio * totalSpanHz;
+  const handleWheel = (e: React.WheelEvent) => {
+    e.preventDefault();
+    const rawDelta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+    if (rawDelta === 0) return;
+    const stepHz = e.shiftKey ? 200_000 : e.altKey ? 10_000 : 50_000;
+    const dir = rawDelta > 0 ? 1 : -1;
+    onChangeFreqHz(clampFreq(centerFreqHz + dir * stepHz));
+  };
 
-    if (dragMode === 'center') {
-      const nextOffset = Math.round((pointerHz - centerFreqHz) / 5000) * 5000;
-      onChangeOffset(Math.max(-240000, Math.min(240000, nextOffset)));
-    } else if (dragMode === 'left' || dragMode === 'right') {
-      const centerPos = centerFreqHz + centerOffsetHz;
-      const halfBw = Math.abs(pointerHz - centerPos);
-      const nextBw = Math.round((halfBw * 2) / 5000) * 5000;
-      onChangeBandwidth(Math.max(12500, Math.min(260000, nextBw)));
+  const handleMouseDown = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    setDragState({
+      startX: e.clientX,
+      startFreqHz: centerFreqHz,
+      moved: false,
+    });
+  };
+
+  const handleMouseMove = (e: React.MouseEvent) => {
+    if (!trackRef.current) return;
+    const rect = trackRef.current.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const pointerHz = Math.round((minFreqHz + ratio * totalSpanHz) / 10_000) * 10_000;
+    setHoverFreqHz({ hz: clampFreq(pointerHz), pct: ratio * 100 });
+
+    if (dragState) {
+      const dx = e.clientX - dragState.startX;
+      if (Math.abs(dx) > 4 || dragState.moved) {
+        const hzPerPx = totalSpanHz / Math.max(1, rect.width);
+        const deltaHz = Math.round((-dx * hzPerPx) / 10_000) * 10_000;
+        if (!dragState.moved) {
+          setDragState({ ...dragState, moved: true });
+        }
+        onChangeFreqHz(clampFreq(dragState.startFreqHz + deltaHz));
+      }
     }
   };
 
-  const handleMouseUp = () => {
-    setDragMode(null);
+  const handleMouseUp = (e: React.MouseEvent) => {
+    if (dragState && !dragState.moved && trackRef.current) {
+      const rect = trackRef.current.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const clickedHz = Math.round((minFreqHz + ratio * totalSpanHz) / 10_000) * 10_000;
+      onChangeFreqHz(clampFreq(clickedHz));
+    }
+    setDragState(null);
   };
 
-  // Generate ticks every 10 kHz (0.01 MHz), major every 100 kHz (0.1 MHz)
-  const startStep = Math.ceil(minFreqHz / 10000) * 10000;
+  // Ticks every 25 kHz, medium every 100 kHz, major label every 200 kHz
+  const startStep = Math.ceil(minFreqHz / 25_000) * 25_000;
   const ticks: Array<{ hz: number; isMajor: boolean; isMid: boolean; pct: number }> = [];
-  for (let f = startStep; f <= maxFreqHz; f += 10000) {
+  for (let f = startStep; f <= maxFreqHz; f += 25_000) {
     const khz = Math.round(f / 1000);
-    const isMajor = khz % 100 === 0;
-    const isMid = !isMajor && khz % 50 === 0;
+    const isMajor = khz % 200 === 0;
+    const isMid = !isMajor && khz % 100 === 0;
     ticks.push({ hz: f, isMajor, isMid, pct: freqToPct(f) });
   }
 
   const passCenterHz = centerFreqHz + centerOffsetHz;
-  const leftPct = Math.max(2, freqToPct(passCenterHz - bandwidthHz / 2));
-  const rightPct = Math.min(98, freqToPct(passCenterHz + bandwidthHz / 2));
-  const centerPct = freqToPct(passCenterHz);
+  const passLeftPct = Math.max(1, freqToPct(passCenterHz - bandwidthHz / 2));
+  const passRightPct = Math.min(99, freqToPct(passCenterHz + bandwidthHz / 2));
 
   return (
     <div
-      onMouseMove={handleMouseMove}
-      onMouseUp={handleMouseUp}
-      onMouseLeave={handleMouseUp}
-      className="h-[40px] w-full bg-[#FFFFFF] border-b border-[#E2E8F0] px-3 flex items-center justify-between gap-3 select-none shrink-0 z-30"
+      onWheel={handleWheel}
+      className="h-[40px] w-full bg-[#FFFFFF] border-b border-[#E2E8F0] px-3 flex items-center justify-between gap-2 select-none shrink-0 z-30"
     >
-      {/* Left Anchor Icon */}
+      {/* Left Quick Step Left */}
       <button
         type="button"
-        onClick={() => onChangeOffset(0)}
-        title="Center Passband Offset (0.0 kHz)"
-        className="w-[26px] h-[26px] rounded-[7px] border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-slate-100 flex items-center justify-center text-slate-500 shrink-0"
+        onClick={() => onChangeFreqHz(clampFreq(centerFreqHz - 100_000))}
+        title="Step frequency -100 kHz (or scroll mouse wheel left/up)"
+        className="w-[26px] h-[26px] rounded-[7px] border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-slate-100 flex items-center justify-center text-slate-600 shrink-0 cursor-pointer"
       >
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
-          <circle cx="5" cy="5" r="1.5" fill="currentColor" />
-          <circle cx="11" cy="5" r="1.5" fill="currentColor" />
-          <circle cx="5" cy="11" r="1.5" fill="currentColor" />
-          <circle cx="11" cy="11" r="1.5" fill="currentColor" />
-        </svg>
+        <ChevronLeft size={14} />
       </button>
 
-      {/* Interactive Frequency Ruler Track */}
-      <div ref={trackRef} className="relative flex-1 h-full flex flex-col justify-center overflow-hidden">
-        {/* Horizontal axis baseline */}
+      {/* Interactive Quick Frequency Ruler Track */}
+      <div
+        ref={trackRef}
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={handleMouseUp}
+        onMouseLeave={() => {
+          setDragState(null);
+          setHoverFreqHz(null);
+        }}
+        title="Quick Frequency Ruler: Scroll wheel to navigate left/right, click to tune, or drag scale"
+        className="relative flex-1 h-full flex flex-col justify-center overflow-hidden cursor-ew-resize"
+      >
         <div className="relative w-full h-[18px]">
           <div className="absolute left-0 right-0 top-[7px] h-[1px] bg-[#E2E8F0]" />
 
@@ -113,73 +152,79 @@ export const FrequencyRuler: React.FC<FrequencyRulerProps> = ({
                     ? 'w-[1.5px] h-[11px] bg-[#64748B]'
                     : t.isMid
                     ? 'w-[1px] h-[8px] bg-[#94A3B8]'
-                    : 'w-[1px] h-[5px] bg-[#CBD5E1]'
+                    : 'w-[1px] h-[4px] bg-[#CBD5E1]'
                 }
               />
             </div>
           ))}
 
-          {/* Draggable Blue Passband Range Bracket */}
+          {/* Read-only FIR Passband Footprints Indicator */}
           <div
             style={{
-              left: `${leftPct}%`,
-              width: `${Math.max(1.5, rightPct - leftPct)}%`,
+              left: `${passLeftPct}%`,
+              width: `${Math.max(0.8, passRightPct - passLeftPct)}%`,
             }}
-            className="absolute top-[5px] h-[4px] bg-[#6366F1]/75 rounded-full pointer-events-none"
+            className="absolute top-[5px] h-[4px] bg-[#6366F1]/55 rounded-full pointer-events-none"
           />
 
-          {/* Left Bandwidth Edge Handle */}
+          {/* Center Tuned Frequency Needle */}
           <div
-            onMouseDown={(e) => {
-              e.stopPropagation();
-              setDragMode('left');
-            }}
-            style={{ left: `${leftPct}%` }}
-            title="Drag to adjust filter bandwidth"
-            className="absolute top-[1px] -translate-x-1/2 w-[5px] h-[12px] rounded-full bg-white border-[1.5px] border-[#6366F1] cursor-ew-resize hover:scale-110 transition-transform z-10"
-          />
+            style={{ left: '50%' }}
+            className="absolute -top-[1px] -translate-x-1/2 flex flex-col items-center pointer-events-none z-20"
+          >
+            <div className="w-[2px] h-[16px] bg-[#4F46E5] rounded-full shadow-xs" />
+          </div>
 
-          {/* Right Bandwidth Edge Handle */}
-          <div
-            onMouseDown={(e) => {
-              e.stopPropagation();
-              setDragMode('right');
-            }}
-            style={{ left: `${rightPct}%` }}
-            title="Drag to adjust filter bandwidth"
-            className="absolute top-[1px] -translate-x-1/2 w-[5px] h-[12px] rounded-full bg-white border-[1.5px] border-[#6366F1] cursor-ew-resize hover:scale-110 transition-transform z-10"
-          />
-
-          {/* Center Frequency Offset Pill Handle */}
-          <div
-            onMouseDown={(e) => {
-              e.stopPropagation();
-              setDragMode('center');
-            }}
-            style={{ left: `${centerPct}%` }}
-            title="Drag to shift NCO center offset"
-            className="absolute -top-[1px] -translate-x-1/2 w-[7px] h-[16px] rounded-full bg-[#818CF8] border-[1.5px] border-[#4F46E5] shadow-xs cursor-ew-resize hover:scale-110 transition-transform z-20"
-          />
+          {/* Hover Cursor Readout */}
+          {hoverFreqHz && (
+            <div
+              style={{ left: `${hoverFreqHz.pct}%` }}
+              className="absolute top-0 -translate-x-1/2 pointer-events-none z-30"
+            >
+              <div className="w-[1px] h-[16px] bg-sky-500/75 mx-auto" />
+            </div>
+          )}
         </div>
 
         {/* Major Frequency Labels */}
         <div className="relative w-full h-[14px]">
           {ticks
-            .filter((t) => t.isMajor && t.pct > 5 && t.pct < 95)
+            .filter((t) => t.isMajor && t.pct > 4 && t.pct < 96)
             .map((t) => (
               <span
                 key={`lbl-${t.hz}`}
                 style={{ left: `${t.pct}%` }}
-                className="absolute -translate-x-1/2 text-[10px] font-medium text-[#64748B] font-mono-tabular leading-none"
+                className="absolute -translate-x-1/2 text-[10px] font-medium text-[#64748B] font-mono-tabular leading-none pointer-events-none"
               >
                 {(t.hz / 1e6).toFixed(1)}
               </span>
             ))}
+
+          {hoverFreqHz && (
+            <span
+              style={{
+                left: `${Math.max(7, Math.min(93, hoverFreqHz.pct))}%`,
+              }}
+              className="absolute -translate-x-1/2 -top-[1px] px-1.5 py-[1px] rounded bg-slate-900/90 text-white text-[9.5px] font-semibold font-mono-tabular leading-none pointer-events-none z-30"
+            >
+              {(hoverFreqHz.hz / 1e6).toFixed(3)}
+            </span>
+          )}
         </div>
       </div>
 
+      {/* Right Quick Step Right */}
+      <button
+        type="button"
+        onClick={() => onChangeFreqHz(clampFreq(centerFreqHz + 100_000))}
+        title="Step frequency +100 kHz (or scroll mouse wheel right/down)"
+        className="w-[26px] h-[26px] rounded-[7px] border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-slate-100 flex items-center justify-center text-slate-600 shrink-0 cursor-pointer"
+      >
+        <ChevronRight size={14} />
+      </button>
+
       {/* Right Canvas Toolbar Icons */}
-      <div className="flex items-center gap-1 shrink-0">
+      <div className="flex items-center gap-1 shrink-0 pl-1 border-l border-slate-200">
         <button
           type="button"
           onClick={onZoomIn}

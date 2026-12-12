@@ -556,24 +556,6 @@ export default function App() {
     }
   };
 
-  const handleChangeBandwidth = (bwHz: number) => {
-    const bwLabel = `${Math.round(bwHz / 1000)} kHz`;
-    setGraph((prev) => ({
-      ...prev,
-      bandwidthHz: bwHz,
-      nodes: prev.nodes.map((n) =>
-        n.kind === 'freq_xlating_fir'
-          ? { ...n, params: { ...n.params, bandwidthHz: bwHz } }
-          : n
-      ),
-      wires: prev.wires.map((w) =>
-        w.id === 'wire-2' || w.id === 'wire-3' || w.id === 'wire-4'
-          ? { ...w, badgeText: bwLabel }
-          : w
-      ),
-    }));
-  };
-
   const handleChangeOffset = (offsetHz: number) => {
     setGraph((prev) => ({
       ...prev,
@@ -682,6 +664,13 @@ export default function App() {
     ) {
       void dspRef.current?.audioSink.ensureStarted();
     }
+    if (patch.centerOffsetHz !== undefined) {
+      dspRef.current?.rdsDecoder.reset();
+    }
+    const bwLabel =
+      patch.bandwidthHz !== undefined
+        ? `${Number((patch.bandwidthHz / 1000).toFixed(patch.bandwidthHz % 1000 === 0 ? 0 : 1))} kHz`
+        : null;
     setGraph((prev) => ({
       ...prev,
       bandwidthHz: patch.bandwidthHz ?? prev.bandwidthHz,
@@ -689,6 +678,13 @@ export default function App() {
       nodes: prev.nodes.map((n) =>
         n.id === id ? { ...n, params: { ...n.params, ...patch } } : n
       ),
+      wires: bwLabel
+        ? prev.wires.map((w) =>
+            w.sourceNodeId === id || w.targetNodeId === id
+              ? { ...w, badgeText: bwLabel }
+              : w
+          )
+        : prev.wires,
     }));
   }, []);
 
@@ -891,18 +887,15 @@ export default function App() {
         centerFreqHz={graph.centerFreqHz}
         sampleRateHz={graph.sampleRateHz}
         rfGainDb={graph.rfGainDb}
-        bandwidthHz={graph.bandwidthHz}
         isPlaying={isPlaying}
         hardwareDiagnostics={hardwareDiagnostics}
         searchQuery={searchQuery}
         onChangeFreqHz={handleChangeFreqHz}
         onChangeSampleRate={handleChangeSampleRate}
         onChangeGain={handleChangeGain}
-        onChangeBandwidth={handleChangeBandwidth}
         onSelectPreset={handleSelectPreset}
         onPlay={handlePlay}
         onPause={() => setIsPlaying(false)}
-        onRunGraph={handleReSyncHardware}
         onSearchChange={setSearchQuery}
         onOpenHardwareModal={() => setHardwareModalOpen(true)}
         onSaveGraph={handleSaveGraph}
@@ -914,8 +907,7 @@ export default function App() {
         centerOffsetHz={graph.centerOffsetHz}
         bandwidthHz={graph.bandwidthHz}
         showGrid={showGrid}
-        onChangeOffset={handleChangeOffset}
-        onChangeBandwidth={handleChangeBandwidth}
+        onChangeFreqHz={handleChangeFreqHz}
         onZoomIn={() => setZoom((z) => Math.min(1.5, Number((z + 0.1).toFixed(2))))}
         onZoomOut={() => setZoom((z) => Math.max(0.5, Number((z - 0.1).toFixed(2))))}
         onAutoLayout={handleAutoLayout}
@@ -1008,6 +1000,7 @@ export default function App() {
         onClose={() => setHardwareModalOpen(false)}
         onPairWebUsb={handlePairWebUsb}
         onDisconnect={handleDisconnect}
+        onReSync={handleReSyncHardware}
         onChangePpm={handleChangePpm}
         onLoadCu8Capture={handleLoadCu8Capture}
       />

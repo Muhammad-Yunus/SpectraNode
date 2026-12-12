@@ -44,8 +44,8 @@ export const DEFAULT_GRAPH_CONFIG: DspGraphConfig = {
       category: 'dsp',
       title: 'Freq Xlating FIR Filter',
       x: 576,
-      y: 132,
-      width: 204,
+      y: 120,
+      width: 224,
       inputs: [{ id: 'iq-in', label: 'IQ In', direction: 'in', signalType: 'iq' }],
       outputs: [{ id: 'iq-out', label: 'Filtered IQ', direction: 'out', signalType: 'iq' }],
       params: {

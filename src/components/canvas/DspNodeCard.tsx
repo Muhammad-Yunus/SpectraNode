@@ -329,8 +329,12 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
   }, [node.kind, isPlaying, hardwareConnected, centerOffsetHz, telemetryRef]);
 
   const freqMhzStr = (centerFreqHz / 1e6).toFixed(3);
-  const bwKhz = Math.round((node.params.bandwidthHz ?? bandwidthHz) / 1000);
-  const offsetKhz = (centerOffsetHz / 1000).toFixed(1);
+  const bwHzVal = node.params.bandwidthHz ?? bandwidthHz;
+  const bwKhz = Number((bwHzVal / 1000).toFixed(bwHzVal % 1000 === 0 ? 0 : 1));
+  const bwPct = Math.max(0, Math.min(100, ((bwHzVal - 12500) / (240000 - 12500)) * 100));
+  const offsetHzVal = node.params.centerOffsetHz ?? centerOffsetHz;
+  const offsetKhz = (offsetHzVal / 1000).toFixed(1);
+  const offsetPct = Math.max(0, Math.min(100, ((offsetHzVal + 240000) / 480000) * 100));
   const agcVal = node.params.agcLevel ?? 54;
   const volVal = node.params.volume ?? 65;
   const demodOn = Boolean(node.params.demodEnabled);
@@ -338,14 +342,14 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
   const stereo = node.params.stereoMode ?? true;
 
   const inputPortTop =
-    node.kind === 'dc_agc' || node.kind === 'freq_xlating_fir' ? '56%' : '46%';
+    node.kind === 'dc_agc' ? '56%' : node.kind === 'freq_xlating_fir' ? '46%' : '46%';
   const outputPortTop =
     node.kind === 'rtl_source'
       ? '83%'
       : node.kind === 'wbfm_demod' || node.kind === 'nfm_demod' || node.kind === 'am_demod'
       ? '37%'
       : node.kind === 'freq_xlating_fir'
-      ? '84%'
+      ? '91%'
       : '56%';
 
   const hasErrorIssue = dagIssues.some((i) => i.severity === 'error');
@@ -526,20 +530,95 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
           <canvas
             ref={scopeCanvasRef}
             width={204}
-            height={62}
-            className="w-full h-[62px] rounded-[8px] border border-slate-800/80 block"
+            height={58}
+            className="w-full h-[58px] rounded-[8px] border border-slate-800/80 block"
           />
-          <div className="space-y-1 text-[11px] px-0.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[#64748B]">Bandwidth</span>
-              <span className="font-semibold text-[#0F172A] font-mono-tabular">{bwKhz} kHz</span>
+          <div
+            className="space-y-2 text-[11px] px-0.5"
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            {/* Bandwidth / Span control */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="text-[#64748B]">Bandwidth</span>
+                <span className="font-semibold text-[#0F172A] font-mono-tabular">
+                  {bwKhz} kHz
+                </span>
+              </div>
+              <input
+                type="range"
+                min={12500}
+                max={240000}
+                step={2500}
+                value={Math.min(240000, Math.max(12500, bwHzVal))}
+                onChange={(e) =>
+                  onUpdateParams(node.id, { bandwidthHz: Number(e.target.value) })
+                }
+                style={{
+                  background: `linear-gradient(to right, #7C3AED 0%, #7C3AED ${bwPct}%, #E2E8F0 ${bwPct}%, #E2E8F0 100%)`,
+                }}
+                className="dsp-slider-indigo w-full block"
+                aria-label="FIR Filter Bandwidth"
+              />
+              <div className="flex items-center justify-between gap-1 pt-0.5">
+                {[12500, 25000, 100000, 150000, 200000].map((presetBw) => {
+                  const active = Math.abs(bwHzVal - presetBw) < 1000;
+                  const label = presetBw === 12500 ? '12.5k' : `${presetBw / 1000}k`;
+                  return (
+                    <button
+                      key={presetBw}
+                      type="button"
+                      onClick={() => onUpdateParams(node.id, { bandwidthHz: presetBw })}
+                      className={`flex-1 py-0.5 rounded-[5px] border text-[10px] font-mono-tabular transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-violet-100 border-violet-300 text-violet-800 font-semibold'
+                          : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            <div className="flex items-center justify-between">
-              <span className="text-[#64748B]">Center Offset</span>
-              <span className="font-semibold text-[#0F172A] font-mono-tabular">
-                {Number(offsetKhz) > 0 ? `+${offsetKhz}` : offsetKhz} kHz
-              </span>
+
+            {/* NCO Center Offset control */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="text-[#64748B]">Center Offset</span>
+                <div className="flex items-center gap-1.5">
+                  {Math.abs(offsetHzVal) > 500 && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateParams(node.id, { centerOffsetHz: 0 })}
+                      className="text-[9.5px] font-medium px-1 py-0.25 rounded bg-violet-50 border border-violet-200 text-violet-700 hover:bg-violet-100 cursor-pointer"
+                      title="Reset NCO offset to 0 kHz"
+                    >
+                      0
+                    </button>
+                  )}
+                  <span className="font-semibold text-[#0F172A] font-mono-tabular">
+                    {Number(offsetKhz) > 0 ? `+${offsetKhz}` : offsetKhz} kHz
+                  </span>
+                </div>
+              </div>
+              <input
+                type="range"
+                min={-240000}
+                max={240000}
+                step={5000}
+                value={Math.min(240000, Math.max(-240000, offsetHzVal))}
+                onChange={(e) =>
+                  onUpdateParams(node.id, { centerOffsetHz: Number(e.target.value) })
+                }
+                style={{
+                  background: `linear-gradient(to right, #CBD5E1 0%, #7C3AED ${offsetPct}%, #E2E8F0 ${offsetPct}%, #E2E8F0 100%)`,
+                }}
+                className="dsp-slider-indigo w-full block"
+                aria-label="FIR NCO Center Offset"
+              />
             </div>
+
             <div className="flex items-center justify-end pt-0.5 pr-0.5">
               <span className="text-[10.5px] font-medium text-[#475569]">Filtered IQ</span>
             </div>

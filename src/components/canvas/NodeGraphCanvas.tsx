@@ -69,7 +69,7 @@ const BADGE_TONES: Record<DspWire['badgeTone'], string> = {
 const NODE_HEIGHT_EST: Record<DspNode['kind'], number> = {
   rtl_source: 146,
   dc_agc: 86,
-  freq_xlating_fir: 184,
+  freq_xlating_fir: 256,
   wbfm_demod: 162,
   nfm_demod: 158,
   am_demod: 156,
@@ -84,7 +84,7 @@ const NODE_HEIGHT_EST: Record<DspNode['kind'], number> = {
 function getPortCoords(node: DspNode, direction: 'in' | 'out'): { x: number; y: number } {
   const h = NODE_HEIGHT_EST[node.kind] || 140;
   if (direction === 'in') {
-    const ratio = node.kind === 'dc_agc' || node.kind === 'freq_xlating_fir' ? 0.56 : 0.46;
+    const ratio = node.kind === 'dc_agc' ? 0.56 : 0.46;
     return { x: node.x, y: node.y + h * ratio };
   }
   const ratio =
@@ -93,7 +93,7 @@ function getPortCoords(node: DspNode, direction: 'in' | 'out'): { x: number; y: 
       : node.kind === 'wbfm_demod' || node.kind === 'nfm_demod' || node.kind === 'am_demod'
       ? 0.37
       : node.kind === 'freq_xlating_fir'
-      ? 0.84
+      ? 0.91
       : 0.56;
   return { x: node.x + node.width, y: node.y + h * ratio };
 }

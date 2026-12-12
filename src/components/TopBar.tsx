@@ -5,7 +5,6 @@ import {
   FolderOpen,
   Pause,
   Play,
-  RotateCcw,
   Search,
   Usb,
 } from 'lucide-react';
@@ -17,18 +16,15 @@ interface TopBarProps {
   centerFreqHz: number;
   sampleRateHz: number;
   rfGainDb: number | 'auto';
-  bandwidthHz: number;
   isPlaying: boolean;
   hardwareDiagnostics: HardwareDiagnostics;
   searchQuery: string;
   onChangeFreqHz: (hz: number) => void;
   onChangeSampleRate: (hz: number) => void;
   onChangeGain: (gain: number | 'auto') => void;
-  onChangeBandwidth: (bwHz: number) => void;
   onSelectPreset: (preset: PresetConfig) => void;
   onPlay: () => void;
   onPause: () => void;
-  onRunGraph: () => void;
   onSearchChange: (q: string) => void;
   onOpenHardwareModal: () => void;
   onSaveGraph: () => void;
@@ -42,38 +38,26 @@ const SAMPLE_RATES = [
   { label: '2.4 MSPS', value: 2400000 },
 ];
 
-const BANDWIDTH_OPTIONS = [
-  { label: '12.5 kHz', value: 12500 },
-  { label: '25 kHz', value: 25000 },
-  { label: '50 kHz', value: 50000 },
-  { label: '100 kHz', value: 100000 },
-  { label: '150 kHz', value: 150000 },
-  { label: '200 kHz', value: 200000 },
-];
-
 export const TopBar: React.FC<TopBarProps> = ({
   centerFreqHz,
   sampleRateHz,
   rfGainDb,
-  bandwidthHz,
   isPlaying,
   hardwareDiagnostics,
   searchQuery,
   onChangeFreqHz,
   onChangeSampleRate,
   onChangeGain,
-  onChangeBandwidth,
   onSelectPreset,
   onPlay,
   onPause,
-  onRunGraph,
   onSearchChange,
   onOpenHardwareModal,
   onSaveGraph,
   onLoadGraph,
 }) => {
   const [freqInput, setFreqInput] = useState((centerFreqHz / 1e6).toFixed(3));
-  const [openMenu, setOpenMenu] = useState<'sr' | 'gain' | 'bw' | 'presets' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'sr' | 'gain' | 'presets' | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -111,7 +95,7 @@ export const TopBar: React.FC<TopBarProps> = ({
     SAMPLE_RATES.find((s) => s.value === sampleRateHz)?.label ||
     `${(sampleRateHz / 1e6).toFixed(2)} MSPS`;
   const gainLabel = rfGainDb === 'auto' ? 'Auto' : `${rfGainDb.toFixed(1)} dB`;
-  const bwLabel = `${Math.round(bandwidthHz / 1000)} kHz`;
+  const isStreaming = isPlaying && hardwareDiagnostics.connected;
 
   // Honest real-time hardware status pill
   let statusBadgeClasses =
@@ -288,67 +272,28 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
         </div>
 
-        {/* Transport Play / Pause */}
-        <div className="flex items-center gap-1">
+        {/* Contextual Transport Toggle: Play when stopped, Pause when streaming */}
+        {isStreaming ? (
+          <button
+            type="button"
+            onClick={onPause}
+            title="Pause Hardware IQ Stream"
+            className="h-[32px] px-2.5 rounded-[8px] border border-[#C7D2FE] bg-[#EEF2FF] hover:bg-[#E0E7FF] text-[#3730A3] flex items-center gap-1.5 text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Pause size={12} className="fill-current" />
+            <span>Pause</span>
+          </button>
+        ) : (
           <button
             type="button"
             onClick={onPlay}
             title="Start Hardware IQ Stream"
-            className={`w-[30px] h-[30px] rounded-[8px] border flex items-center justify-center transition-colors ${
-              isPlaying && hardwareDiagnostics.connected
-                ? 'bg-[#EEF2FF] border-[#C7D2FE] text-[#3730A3]'
-                : 'bg-[#F8FAFC] border-[#E2E8F0] text-slate-600 hover:bg-slate-100'
-            }`}
+            className="h-[32px] px-2.5 rounded-[8px] border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 flex items-center gap-1.5 text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
           >
-            <Play size={13} className="fill-current" />
+            <Play size={12} className="fill-current" />
+            <span>Play</span>
           </button>
-          <button
-            type="button"
-            onClick={onPause}
-            title="Pause IQ Processing"
-            className={`w-[30px] h-[30px] rounded-[8px] border flex items-center justify-center transition-colors ${
-              !isPlaying || !hardwareDiagnostics.connected
-                ? 'bg-[#EEF2FF] border-[#C7D2FE] text-[#3730A3]'
-                : 'bg-[#F8FAFC] border-[#E2E8F0] text-slate-500 hover:bg-slate-100'
-            }`}
-          >
-            <Pause size={13} className="fill-current" />
-          </button>
-        </div>
-
-        {/* Bandwidth Dropdown */}
-        <div className="relative" onClick={(e) => e.stopPropagation()}>
-          <button
-            type="button"
-            onClick={() => setOpenMenu(openMenu === 'bw' ? null : 'bw')}
-            title="Channel FIR Filter Bandwidth"
-            className="h-[32px] px-2.5 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] hover:bg-slate-100 text-[12px] font-medium text-[#334155] flex items-center gap-1.5 whitespace-nowrap font-mono-tabular"
-          >
-            <span>{bwLabel}</span>
-            <ChevronDown size={13} className="text-slate-500" />
-          </button>
-          {openMenu === 'bw' && (
-            <div className="absolute left-0 top-[36px] w-32 bg-white border border-[#E2E8F0] rounded-[10px] shadow-lg py-1 z-50">
-              {BANDWIDTH_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => {
-                    onChangeBandwidth(opt.value);
-                    setOpenMenu(null);
-                  }}
-                  className={`w-full text-left px-3 py-1.5 text-[12px] font-mono-tabular hover:bg-slate-50 ${
-                    bandwidthHz === opt.value
-                      ? 'font-semibold text-blue-600 bg-blue-50/50'
-                      : 'text-slate-700'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        )}
 
         {/* Presets Dropdown */}
         <div className="relative" onClick={(e) => e.stopPropagation()}>
@@ -416,28 +361,17 @@ export const TopBar: React.FC<TopBarProps> = ({
           />
         </div>
 
-        <button
-          type="button"
-          onClick={hardwareDiagnostics.connected ? onRunGraph : onOpenHardwareModal}
-          title={
-            hardwareDiagnostics.connected
-              ? 'Reset DSP Buffers & Re-Sync RTL-SDR Tuner'
-              : 'Pair RTL-SDR Blog V3 via WebUSB'
-          }
-          className="h-[32px] px-3 rounded-[8px] bg-[#EEF2FF] border border-[#C7D2FE] hover:bg-[#E0E7FF] text-[#3730A3] text-[12px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
-        >
-          {hardwareDiagnostics.connected ? (
-            <>
-              <RotateCcw size={12} />
-              <span>Re-Sync V3</span>
-            </>
-          ) : (
-            <>
-              <Usb size={12} />
-              <span>Pair RTL-SDR</span>
-            </>
-          )}
-        </button>
+        {!hardwareDiagnostics.connected && (
+          <button
+            type="button"
+            onClick={onOpenHardwareModal}
+            title="Pair RTL-SDR Blog V3 via WebUSB"
+            className="h-[32px] px-3 rounded-[8px] bg-[#EEF2FF] border border-[#C7D2FE] hover:bg-[#E0E7FF] text-[#3730A3] text-[12px] font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+          >
+            <Usb size={12} />
+            <span>Pair RTL-SDR</span>
+          </button>
+        )}
 
         <input
           ref={fileInputRef}

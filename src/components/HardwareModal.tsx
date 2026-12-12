@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   FileAudio,
+  RotateCcw,
   Terminal,
   Usb,
   X,
@@ -17,6 +18,7 @@ interface HardwareModalProps {
   onClose: () => void;
   onPairWebUsb: () => void;
   onDisconnect: () => void;
+  onReSync: () => void;
   onChangePpm: (ppm: number) => void;
   onLoadCu8Capture: (file: File) => void;
 }
@@ -29,6 +31,7 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
   onClose,
   onPairWebUsb,
   onDisconnect,
+  onReSync,
   onChangePpm,
   onLoadCu8Capture,
 }) => {
@@ -219,19 +222,30 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
 
             <div className="flex items-center gap-2">
               {diagnostics.connected && (
-                <button
-                  type="button"
-                  onClick={onDisconnect}
-                  className="px-3.5 py-2 rounded-[9px] border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold text-[12px]"
-                >
-                  Disconnect
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={onReSync}
+                    title="Reset DSP Buffers & Re-Sync RTL-SDR Tuner"
+                    className="px-3 py-2 rounded-[9px] border border-[#C7D2FE] bg-[#EEF2FF] hover:bg-[#E0E7FF] text-[#3730A3] font-semibold text-[12px] flex items-center gap-1.5 transition-colors"
+                  >
+                    <RotateCcw size={13} />
+                    <span>Re-Sync V3</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onDisconnect}
+                    className="px-3 py-2 rounded-[9px] border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold text-[12px]"
+                  >
+                    Disconnect
+                  </button>
+                </>
               )}
               <button
                 type="button"
                 onClick={onPairWebUsb}
                 disabled={pairingBusy}
-                className="px-4 py-2 rounded-[9px] bg-[#2563EB] hover:bg-blue-700 disabled:opacity-60 text-white font-semibold text-[12px] flex items-center gap-1.5 transition-colors"
+                className="px-3.5 py-2 rounded-[9px] bg-[#2563EB] hover:bg-blue-700 disabled:opacity-60 text-white font-semibold text-[12px] flex items-center gap-1.5 transition-colors"
               >
                 <Usb size={14} />
                 <span>{pairingBusy ? 'Opening USB Chooser...' : 'Pair RTL-SDR via WebUSB'}</span>
