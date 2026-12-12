@@ -67,7 +67,7 @@ const BADGE_TONES: Record<DspWire['badgeTone'], string> = {
   rose: 'bg-[#FCE7F3] text-[#BE185D] border-[#FBCFE8]',
 };
 
-const NODE_HEIGHT_EST: Record<DspNode['kind'], number> = {
+const NODE_HEIGHT_EST: Partial<Record<DspNode['kind'], number>> = {
   rtl_source: 158,
   dc_agc: 86,
   freq_xlating_fir: 244,
@@ -549,7 +549,13 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
               );
               if (driverOut?.signalType === 'audio') {
                 fftSourceMode = 'audio';
-              } else if (driver?.kind === 'freq_xlating_fir' || driver?.kind === 'squelch') {
+              } else if (
+                driver?.kind === 'freq_xlating_fir' ||
+                driver?.kind === 'squelch' ||
+                driver?.kind === 'ddc_mixer' ||
+                driver?.kind === 'cic_filter' ||
+                driver?.kind === 'pfb_channelizer'
+              ) {
                 fftSourceMode = 'channel_iq';
               } else {
                 fftSourceMode = 'rf_iq';

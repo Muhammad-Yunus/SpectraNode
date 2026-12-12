@@ -55,11 +55,11 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[560px] rounded-[16px] bg-white border border-[#E2E8F0] shadow-2xl overflow-hidden"
+        className="w-full max-w-[640px] max-h-[90vh] overflow-y-auto rounded-[16px] bg-white border border-[#E2E8F0] shadow-2xl overflow-hidden"
       >
         <div className="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between bg-[#F8FAFC]">
           <div className="flex items-center gap-2">
-            <Usb size={17} className="text-[#2563EB]" />
+            <Usb size={17} className="text-[#2563EB] shrink-0" />
             <h2 className="text-[14px] font-bold text-[#0F172A]">
               RTL-SDR Blog V3 Hardware Interface (WebUSB RTL2832U)
             </h2>
@@ -67,7 +67,7 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60"
+            className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 cursor-pointer"
           >
             <X size={16} />
           </button>
@@ -75,30 +75,30 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
 
         <div className="p-5 space-y-4 text-[12.5px]">
           {/* Hardware Diagnostics Card */}
-          <div className="p-3.5 rounded-[12px] border border-[#E2E8F0] bg-[#F8FAFC] space-y-2">
-            <div className="flex items-center justify-between">
+          <div className="p-4 rounded-[12px] border border-[#E2E8F0] bg-[#F8FAFC] space-y-2.5">
+            <div className="flex items-center justify-between gap-3">
               <span className="text-slate-500 font-medium">Connection State</span>
               <span
-                className={`inline-flex items-center gap-1.5 font-semibold ${
+                className={`inline-flex items-center gap-1.5 font-semibold text-right ${
                   diagnostics.connected ? 'text-[#15803D]' : 'text-amber-700'
                 }`}
               >
-                <CheckCircle2 size={14} />
+                <CheckCircle2 size={14} className="shrink-0" />
                 <span>{statusLabel}</span>
               </span>
             </div>
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-3">
               <span className="text-slate-500 font-medium">Hardware Device</span>
               <span className="font-semibold text-[#0F172A] font-mono-tabular">
                 {diagnostics.deviceName}
               </span>
             </div>
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-3">
               <span className="text-slate-500 font-medium">Tuner IC</span>
               <span className="font-semibold text-[#0F172A]">{diagnostics.tunerChip}</span>
             </div>
             {diagnostics.usbVendorId !== undefined && (
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <span className="text-slate-500 font-medium">USB VID : PID / Endpoint</span>
                 <span className="font-mono-tabular text-[#0F172A]">
                   0x{diagnostics.usbVendorId.toString(16).padStart(4, '0')} : 0x
@@ -109,7 +109,7 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
             )}
             {diagnostics.state === 'connected' && (
               <>
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-3">
                   <span className="text-slate-500 font-medium">Tuner PLL Lock</span>
                   <span
                     className={`font-mono-tabular font-semibold ${
@@ -120,7 +120,7 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
                   </span>
                 </div>
                 {diagnostics.adcSummary && (
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-3">
                     <span className="text-slate-500 font-medium">Raw 8-bit IQ ADC</span>
                     <span className="font-mono-tabular text-[#0F172A]">
                       {diagnostics.adcSummary}
@@ -129,7 +129,7 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
                 )}
               </>
             )}
-            <div className="flex items-center justify-between pt-1 border-t border-slate-200/70">
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-200/70">
               <span className="text-slate-500 font-medium">
                 Crystal Frequency Correction (PPM)
               </span>
@@ -140,7 +140,7 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
                   max={200}
                   value={ppmCorrection}
                   onChange={(e) => onChangePpm(Number(e.target.value) || 0)}
-                  className="w-16 px-2 py-0.5 rounded border border-slate-300 bg-white text-right font-mono-tabular text-[12px]"
+                  className="w-16 px-2 py-1 rounded border border-slate-300 bg-white text-right font-mono-tabular text-[12px]"
                 />
                 <span className="text-[11px] text-slate-500 font-mono-tabular">ppm</span>
               </div>
@@ -163,9 +163,9 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
           )}
 
           {/* OS Driver Instructions */}
-          <div className="p-3.5 rounded-[12px] border border-slate-200 bg-white space-y-2">
+          <div className="p-4 rounded-[12px] border border-slate-200 bg-white space-y-2">
             <div className="flex items-center gap-1.5 font-semibold text-[#0F172A] text-[12px]">
-              <Terminal size={14} className="text-slate-500" />
+              <Terminal size={14} className="text-slate-500 shrink-0" />
               <span>OS USB Driver Configuration (Required for Direct WebUSB)</span>
             </div>
             <ul className="space-y-1.5 text-[11px] text-slate-600 list-disc pl-4 leading-relaxed">
@@ -209,48 +209,49 @@ export const HardwareModal: React.FC<HardwareModalProps> = ({
             }}
           />
 
-          <div className="flex items-center justify-between gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => cu8InputRef.current?.click()}
-              title="Stream a genuine 8-bit unsigned IQ file captured by rtl_sdr (.cu8)"
-              className="px-3 py-2 rounded-[9px] border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium text-[11.5px] flex items-center gap-1.5 transition-colors"
-            >
-              <FileAudio size={13} className="text-slate-500" />
-              <span>Load RTL-SDR .cu8 Capture</span>
-            </button>
+          <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => cu8InputRef.current?.click()}
+                title="Stream a genuine 8-bit unsigned IQ file captured by rtl_sdr (.cu8)"
+                className="px-3.5 py-2 rounded-[9px] border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-medium text-[12px] inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <FileAudio size={14} className="text-slate-500 shrink-0" />
+                <span>Load .cu8 Capture</span>
+              </button>
 
-            <div className="flex items-center gap-2">
               {diagnostics.connected && (
                 <>
                   <button
                     type="button"
                     onClick={onReSync}
                     title="Reset DSP Buffers & Re-Sync RTL-SDR Tuner"
-                    className="px-3 py-2 rounded-[9px] border border-[#C7D2FE] bg-[#EEF2FF] hover:bg-[#E0E7FF] text-[#3730A3] font-semibold text-[12px] flex items-center gap-1.5 transition-colors"
+                    className="px-3.5 py-2 rounded-[9px] border border-[#C7D2FE] bg-[#EEF2FF] hover:bg-[#E0E7FF] text-[#3730A3] font-semibold text-[12px] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <RotateCcw size={13} />
+                    <RotateCcw size={13} className="shrink-0" />
                     <span>Re-Sync V3</span>
                   </button>
                   <button
                     type="button"
                     onClick={onDisconnect}
-                    className="px-3 py-2 rounded-[9px] border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold text-[12px]"
+                    className="px-3.5 py-2 rounded-[9px] border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold text-[12px] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     Disconnect
                   </button>
                 </>
               )}
-              <button
-                type="button"
-                onClick={onPairWebUsb}
-                disabled={pairingBusy}
-                className="px-3.5 py-2 rounded-[9px] bg-[#2563EB] hover:bg-blue-700 disabled:opacity-60 text-white font-semibold text-[12px] flex items-center gap-1.5 transition-colors"
-              >
-                <Usb size={14} />
-                <span>{pairingBusy ? 'Opening USB Chooser...' : 'Pair RTL-SDR via WebUSB'}</span>
-              </button>
             </div>
+
+            <button
+              type="button"
+              onClick={onPairWebUsb}
+              disabled={pairingBusy}
+              className="px-4 py-2 rounded-[9px] bg-[#2563EB] hover:bg-blue-700 disabled:opacity-60 text-white font-semibold text-[12px] inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ml-auto cursor-pointer"
+            >
+              <Usb size={14} className="shrink-0" />
+              <span>{pairingBusy ? 'Opening USB Chooser...' : 'Pair RTL-SDR via WebUSB'}</span>
+            </button>
           </div>
         </div>
       </div>

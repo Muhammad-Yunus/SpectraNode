@@ -102,22 +102,49 @@ function NodeHeaderIcon({ kind, color }: { kind: DspNode['kind']; color: string 
     case 'rtl_source':
       return <Usb {...props} />;
     case 'dc_agc':
+    case 'dc_blocker':
+    case 'iq_balancer':
       return <Crosshair {...props} />;
     case 'freq_xlating_fir':
+    case 'ddc_mixer':
+    case 'duc_upconverter':
+    case 'pfb_channelizer':
+    case 's_meter':
       return <Activity {...props} />;
     case 'wbfm_demod':
+    case 'stereo_decoder':
       return <Headphones {...props} />;
     case 'nfm_demod':
+    case 'rds_decoder':
+    case 'ctcss_dcs_decoder':
+    case 'dtmf_decoder':
+    case 'fsk_msk_demod':
+    case 'psk_qam_demod':
       return <Radio {...props} />;
     case 'am_demod':
+    case 'sam_demod':
+    case 'ssb_weaver_demod':
+    case 'quadrature_demod':
+    case 'envelope_detector':
+    case 'nco_oscillator':
+    case 'cordic_rotator':
+    case 'bfo_oscillator':
       return <Waves {...props} />;
     case 'audio_filter':
+    case 'fm_deemphasis':
+    case 'digital_nr':
+    case 'wiener_nr':
+    case 'cw_peak_filter':
+    case 'vad_detector':
+    case 'audio_limiter':
+    case 'notch_filter':
       return <SlidersHorizontal {...props} />;
-    case 'rds_decoder':
-      return <Radio {...props} />;
     case 'audio_sink':
       return <Volume2 {...props} />;
     case 'fft_waterfall':
+    case 'fft_ifft':
+    case 'zoom_fft':
+    case 'spectrum_averaging':
       return <AudioWaveform {...props} />;
     case 'iq_recorder':
       return <Disc {...props} />;
@@ -1086,6 +1113,121 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
           </div>
         </div>
       )}
+
+      {(node.kind === 'sam_demod' ||
+        node.kind === 'ssb_weaver_demod' ||
+        node.kind === 'quadrature_demod' ||
+        node.kind === 'envelope_detector') && (
+        <div className="space-y-1.5 text-[11px] px-0.5" onMouseDown={(e) => e.stopPropagation()}>
+          <div className="flex items-center justify-between">
+            <span className="text-[#64748B]">Audio Demodulator</span>
+            <button
+              type="button"
+              onClick={() => onUpdateParams(node.id, { demodEnabled: !demodOn })}
+              className={`px-2 py-0.5 rounded-[6px] border text-[11px] font-semibold transition-colors cursor-pointer ${
+                demodOn
+                  ? 'bg-emerald-100 border-emerald-300 text-emerald-800 hover:bg-emerald-200'
+                  : 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              {demodOn ? 'On' : 'Off'}
+            </button>
+          </div>
+          <div className="flex items-center justify-between text-[#475569]">
+            <span>Mode</span>
+            <span className="font-mono-tabular font-semibold text-[#0F172A]">
+              {node.kind === 'ssb_weaver_demod'
+                ? `${node.params.ssbSideband ?? 'USB'} Weaver`
+                : node.kind === 'sam_demod'
+                ? `SAM ±${node.params.samPllBwHz ?? 120}Hz`
+                : node.kind === 'quadrature_demod'
+                ? 'Quadrature FM'
+                : 'Envelope |IQ|'}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {node.kind !== 'rtl_source' &&
+        node.kind !== 'dc_agc' &&
+        node.kind !== 'freq_xlating_fir' &&
+        node.kind !== 'wbfm_demod' &&
+        node.kind !== 'nfm_demod' &&
+        node.kind !== 'am_demod' &&
+        node.kind !== 'sam_demod' &&
+        node.kind !== 'ssb_weaver_demod' &&
+        node.kind !== 'quadrature_demod' &&
+        node.kind !== 'envelope_detector' &&
+        node.kind !== 'audio_filter' &&
+        node.kind !== 'rds_decoder' &&
+        node.kind !== 'audio_sink' &&
+        node.kind !== 'fft_waterfall' &&
+        node.kind !== 'squelch' &&
+        node.kind !== 'iq_recorder' && (
+          <div className="space-y-1 text-[10.5px] px-0.5 text-[#475569]">
+            <div className="flex items-center justify-between">
+              <span className="text-[#64748B]">State</span>
+              <span className="font-semibold font-mono-tabular text-[#0F172A]">
+                {node.params.bypassed ? 'Bypassed' : 'Active'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[#64748B]">Config</span>
+              <span className="font-mono-tabular font-semibold text-[#0F172A] truncate max-w-[125px]">
+                {node.kind === 'ddc_mixer' ||
+                node.kind === 'nco_oscillator' ||
+                node.kind === 'cordic_rotator' ||
+                node.kind === 'duc_upconverter'
+                  ? `${((node.params.ncoFreqHz ?? 0) / 1000).toFixed(1)} kHz`
+                  : node.kind === 'bfo_oscillator'
+                  ? `${node.params.bfoOffsetHz ?? 700} Hz`
+                  : node.kind === 'cic_filter'
+                  ? `${node.params.cicStages ?? 3}-stg ÷${node.params.decimationFactor ?? 8}`
+                  : node.kind === 'decimation'
+                  ? `÷${node.params.decimationFactor ?? 4}`
+                  : node.kind === 'interpolation'
+                  ? `×${node.params.interpolationFactor ?? 4}`
+                  : node.kind === 'resampler_farrow'
+                  ? `${(node.params.resampleRatio ?? 1).toFixed(2)}x`
+                  : node.kind === 'pfb_channelizer'
+                  ? `${node.params.pfbChannels ?? 8} channels`
+                  : node.kind === 'fft_ifft'
+                  ? `${node.params.fftSize ?? 2048}-pt`
+                  : node.kind === 'zoom_fft'
+                  ? `${node.params.zoomSpanKhz ?? 50} kHz`
+                  : node.kind === 'windowing'
+                  ? `${node.params.windowType ?? 'blackman'}`
+                  : node.kind === 'notch_filter'
+                  ? `${node.params.notchFreqHz ?? 1000} Hz`
+                  : node.kind === 'cw_peak_filter'
+                  ? `${node.params.cwPeakFreqHz ?? 700} Hz`
+                  : node.kind === 'noise_blanker'
+                  ? `${(node.params.nbThreshold ?? 4.5).toFixed(1)}x RMS`
+                  : node.kind === 'iq_balancer'
+                  ? `${(node.params.iqPhaseSkewDeg ?? 0).toFixed(1)}°`
+                  : node.kind === 'digital_nr' || node.kind === 'wiener_nr'
+                  ? `${node.params.nrStrength ?? 50}% NR`
+                  : node.kind === 'vad_detector'
+                  ? `${node.params.vadThresholdDb ?? -42} dBFS`
+                  : node.kind === 'audio_limiter'
+                  ? `${node.params.limiterCeilingDb ?? -2} dBFS`
+                  : node.kind === 'psk_qam_demod' || node.kind === 'pll_costas'
+                  ? `${node.params.pskOrder ?? 'QPSK'}`
+                  : node.kind === 'viterbi_fec'
+                  ? `Rate ${node.params.fecRate ?? '1/2'}`
+                  : node.kind === 'descrambler_lfsr'
+                  ? `${node.params.lfsrPoly ?? 'G3RUH'}`
+                  : node.kind === 'spectrum_averaging'
+                  ? `${node.params.avgFrames ?? 8} avg`
+                  : node.kind === 's_meter'
+                  ? hardwareConnected && isPlaying
+                    ? 'RSSI Live'
+                    : 'Standby'
+                  : 'DSP Stage'}
+              </span>
+            </div>
+          </div>
+        )}
     </div>
   );
 };

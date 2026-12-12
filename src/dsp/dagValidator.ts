@@ -1,6 +1,7 @@
 import {
   DagAnalysisResult,
   DagIssue,
+  DemodulatorNodeKind,
   DspGraphConfig,
   DspNode,
   DspWire,
@@ -15,10 +16,53 @@ export interface WireValidationResult {
   badgeTone?: DspWire['badgeTone'];
 }
 
+export const AUDIO_DEMOD_KINDS: DemodulatorNodeKind[] = [
+  'wbfm_demod',
+  'nfm_demod',
+  'am_demod',
+  'sam_demod',
+  'ssb_weaver_demod',
+  'quadrature_demod',
+  'envelope_detector',
+];
+
+export const CHANNELIZER_KINDS: DspNode['kind'][] = [
+  'freq_xlating_fir',
+  'ddc_mixer',
+  'cic_filter',
+  'pfb_channelizer',
+  'decimation',
+];
+
+const POLYMORPHIC_PASSTHROUGH_KINDS = new Set<DspNode['kind']>([
+  'notch_filter',
+  'resampler_farrow',
+]);
+
 export function getPortAcceptedTypes(port: NodePort): PortSignalType[] {
   return port.acceptsTypes && port.acceptsTypes.length > 0
     ? port.acceptsTypes
     : [port.signalType];
+}
+
+export function getEffectiveOutputSignalType(
+  nodes: DspNode[],
+  wires: DspWire[],
+  node: DspNode,
+  outPort: NodePort,
+  visited = new Set<string>()
+): PortSignalType {
+  if (!POLYMORPHIC_PASSTHROUGH_KINDS.has(node.kind) || visited.has(node.id)) {
+    return outPort.signalType;
+  }
+  visited.add(node.id);
+  const incoming = wires.find((w) => w.targetNodeId === node.id);
+  if (!incoming) return outPort.signalType;
+  const srcNode = nodes.find((n) => n.id === incoming.sourceNodeId);
+  if (!srcNode) return outPort.signalType;
+  const srcPort = srcNode.outputs.find((p) => p.id === incoming.sourcePortId);
+  if (!srcPort) return outPort.signalType;
+  return getEffectiveOutputSignalType(nodes, wires, srcNode, srcPort, visited);
 }
 
 function canReachNode(wires: DspWire[], fromId: string, targetId: string): boolean {
@@ -46,11 +90,22 @@ export function isPathPassingThroughKind(
   requiredKind: DspNode['kind'],
   invalidWireIds?: Set<string>
 ): boolean {
+  return isPathPassingThroughAnyKind(nodes, wires, sourceId, targetId, [requiredKind], invalidWireIds);
+}
+
+export function isPathPassingThroughAnyKind(
+  nodes: DspNode[],
+  wires: DspWire[],
+  sourceId: string,
+  targetId: string,
+  requiredKinds: DspNode['kind'][],
+  invalidWireIds?: Set<string>
+): boolean {
+  const allowed = new Set(requiredKinds);
   const kindById = new Map(nodes.map((n) => [n.id, n.kind]));
-  // BFS state: (nodeId, hasSeenRequired)
   const visited = new Set<string>();
   const queue: Array<{ id: string; seen: boolean }> = [
-    { id: sourceId, seen: kindById.get(sourceId) === requiredKind },
+    { id: sourceId, seen: allowed.has(kindById.get(sourceId)!) },
   ];
 
   while (queue.length > 0) {
@@ -63,7 +118,8 @@ export function isPathPassingThroughKind(
     for (const w of wires) {
       if (invalidWireIds?.has(w.id)) continue;
       if (w.sourceNodeId === cur.id) {
-        const nextSeen = cur.seen || kindById.get(w.targetNodeId) === requiredKind;
+        const nextKind = kindById.get(w.targetNodeId);
+        const nextSeen = cur.seen || (nextKind ? allowed.has(nextKind) : false);
         queue.push({ id: w.targetNodeId, seen: nextSeen });
       }
     }
@@ -121,15 +177,16 @@ export function validateWireConnection(
     };
   }
 
+  const effectiveSrcType = getEffectiveOutputSignalType(nodes, wires, srcNode, srcPort);
   const accepted = getPortAcceptedTypes(dstPort);
-  if (!accepted.includes(srcPort.signalType)) {
-    if (srcPort.signalType === 'iq' && accepted.includes('audio')) {
+  if (!accepted.includes(effectiveSrcType)) {
+    if (effectiveSrcType === 'iq' && accepted.includes('audio')) {
       return {
         valid: false,
-        reason: `Incompatible signal: "${srcNode.title}" outputs Complex IQ, but "${dstNode.title}" accepts Audio only (insert WBFM, NFM, or AM Demodulator first).`,
+        reason: `Incompatible signal: "${srcNode.title}" outputs Complex IQ, but "${dstNode.title}" accepts Audio only (insert a Demodulator first).`,
       };
     }
-    if (srcPort.signalType === 'audio' && accepted.includes('iq')) {
+    if (effectiveSrcType === 'audio' && accepted.includes('iq')) {
       return {
         valid: false,
         reason: `Incompatible signal: "${srcNode.title}" outputs 48 kHz Audio, but "${dstNode.title}" requires Complex IQ baseband.`,
@@ -137,13 +194,12 @@ export function validateWireConnection(
     }
     return {
       valid: false,
-      reason: `Incompatible signal: ${srcPort.signalType.toUpperCase()} cannot connect to ${accepted
+      reason: `Incompatible signal: ${effectiveSrcType.toUpperCase()} cannot connect to ${accepted
         .map((t) => t.toUpperCase())
         .join('/')} input.`,
     };
   }
 
-  // Cycle check: if target can already reach source, adding source -> target closes a cycle
   if (canReachNode(wires, targetNodeId, sourceNodeId)) {
     return {
       valid: false,
@@ -152,7 +208,6 @@ export function validateWireConnection(
     };
   }
 
-  // Derive accurate telemetry label & tone
   const bwKhz = `${Math.round((srcNode.params.bandwidthHz ?? bandwidthHz) / 1000)} kHz`;
   let badgeText = bwKhz;
   let badgeTone: DspWire['badgeTone'] = 'indigo';
@@ -161,15 +216,21 @@ export function validateWireConnection(
     const sr = srcNode.params.sampleRateHz ?? sampleRateHz;
     badgeText = `${(sr / 1e6).toFixed(sr === 2400000 || sr === 1800000 ? 1 : 3)} MSPS IQ`;
     badgeTone = 'cyan';
-  } else if (srcNode.kind === 'dc_agc' || srcNode.kind === 'squelch') {
-    badgeText = srcNode.kind === 'squelch' ? 'Gated IQ' : bwKhz;
+  } else if (srcNode.kind === 'dc_agc' || srcNode.kind === 'squelch' || srcNode.kind === 'dc_blocker' || srcNode.kind === 'noise_blanker' || srcNode.kind === 'iq_balancer') {
+    badgeText = srcNode.kind === 'squelch' ? 'Gated IQ' : 'IQ Stream';
     badgeTone = 'emerald';
-  } else if (srcNode.kind === 'freq_xlating_fir') {
-    badgeText = bwKhz;
+  } else if (srcNode.kind === 'freq_xlating_fir' || srcNode.kind === 'ddc_mixer' || srcNode.kind === 'cic_filter') {
+    badgeText = srcNode.kind === 'cic_filter' ? `÷${srcNode.params.decimationFactor ?? 8} IQ` : bwKhz;
     badgeTone = 'violet';
-  } else if (srcPort.signalType === 'audio') {
-    badgeText = dstNode.kind === 'fft_waterfall' ? 'FFT Tap' : '48 kHz Audio';
+  } else if (effectiveSrcType === 'data') {
+    badgeText = `${srcNode.params.symbolRateBaud ?? 9600} bps`;
+    badgeTone = 'rose';
+  } else if (effectiveSrcType === 'audio') {
+    badgeText = dstNode.kind === 'fft_waterfall' ? 'Audio Tap' : '48 kHz Audio';
     badgeTone = 'indigo';
+  } else {
+    badgeText = 'IQ Stream';
+    badgeTone = 'violet';
   }
 
   return { valid: true, badgeText, badgeTone };
@@ -191,8 +252,8 @@ export function analyzeDspDag(graph: DspGraphConfig): DagAnalysisResult {
     }
   };
 
-  // 1. Validate individual wires (missing endpoints, type mismatch, fan-in conflict)
-  const seenInputPort = new Map<string, string>(); // "nodeId:portId" -> first wireId
+  // 1. Validate individual wires
+  const seenInputPort = new Map<string, string>();
   for (const w of wires) {
     const src = nodeMap.get(w.sourceNodeId);
     const dst = nodeMap.get(w.targetNodeId);
@@ -230,14 +291,15 @@ export function analyzeDspDag(graph: DspGraphConfig): DagAnalysisResult {
       continue;
     }
 
+    const effectiveSrcType = getEffectiveOutputSignalType(nodes, wires, src, srcPort);
     const accepted = getPortAcceptedTypes(dstPort);
-    if (!accepted.includes(srcPort.signalType)) {
+    if (!accepted.includes(effectiveSrcType)) {
       invalidWireIds.add(w.id);
       pushIssue({
         id: `issue-type-${w.id}`,
         severity: 'error',
         code: 'TYPE_MISMATCH',
-        message: `Type mismatch: "${src.title}" (${srcPort.signalType.toUpperCase()}) cannot feed "${dst.title}" (${accepted
+        message: `Type mismatch: "${src.title}" (${effectiveSrcType.toUpperCase()}) cannot feed "${dst.title}" (${accepted
           .map((t) => t.toUpperCase())
           .join('/')}).`,
         nodeId: dst.id,
@@ -262,7 +324,7 @@ export function analyzeDspDag(graph: DspGraphConfig): DagAnalysisResult {
     }
   }
 
-  // 2. Kahn's Topological Sort & 3-color DFS Cycle Detection over valid edges
+  // 2. Kahn's Topological Sort & 3-color DFS Cycle Detection
   const validWires = wires.filter((w) => !invalidWireIds.has(w.id));
   const inDegree = new Map<string, number>();
   const adj = new Map<string, DspWire[]>();
@@ -290,9 +352,9 @@ export function analyzeDspDag(graph: DspGraphConfig): DagAnalysisResult {
     }
   }
 
-  let hasCycle = topologicalOrder.length < nodes.length;
+  const hasCycle = topologicalOrder.length < nodes.length;
   if (hasCycle) {
-    const color = new Map<string, 0 | 1 | 2>(); // 0=unvisited, 1=visiting, 2=done
+    const color = new Map<string, 0 | 1 | 2>();
     const stack: string[] = [];
     const dfs = (u: string) => {
       color.set(u, 1);
@@ -354,6 +416,8 @@ export function analyzeDspDag(graph: DspGraphConfig): DagAnalysisResult {
 
   // 4. Unreachable, Dead-end, Missing Channelizer & Missing Demodulator checks
   const validNonCyclicWires = validWires.filter((w) => !invalidWireIds.has(w.id));
+  const audioDemodSet = new Set<string>(AUDIO_DEMOD_KINDS);
+
   for (const n of nodes) {
     if (n.kind === 'rtl_source') continue;
     if (!reachableFromSource.has(n.id)) {
@@ -378,43 +442,34 @@ export function analyzeDspDag(graph: DspGraphConfig): DagAnalysisResult {
       });
     }
 
-    if (
-      n.kind === 'wbfm_demod' ||
-      n.kind === 'nfm_demod' ||
-      n.kind === 'am_demod' ||
-      n.kind === 'rds_decoder'
-    ) {
-      const hasFir = sources.some((src) =>
-        isPathPassingThroughKind(nodes, validNonCyclicWires, src.id, n.id, 'freq_xlating_fir')
+    if (audioDemodSet.has(n.kind) || n.kind === 'rds_decoder') {
+      const hasChannelizer = sources.some((src) =>
+        isPathPassingThroughAnyKind(nodes, validNonCyclicWires, src.id, n.id, CHANNELIZER_KINDS)
       );
-      if (!hasFir) {
+      if (!hasChannelizer) {
         pushIssue({
           id: `issue-nofir-${n.id}`,
           severity: 'warning',
           code: 'MISSING_CHANNELIZER',
-          message: `"${n.title}" is fed unfiltered wideband IQ — insert Freq Xlating FIR Filter before it.`,
+          message: `"${n.title}" is fed unfiltered wideband IQ — insert Freq Xlating FIR Filter or DDC before it.`,
           nodeId: n.id,
         });
       }
     }
 
     if (n.kind === 'audio_sink') {
-      const hasDemod =
-        sources.some((src) =>
-          isPathPassingThroughKind(nodes, validNonCyclicWires, src.id, n.id, 'wbfm_demod')
-        ) ||
-        sources.some((src) =>
-          isPathPassingThroughKind(nodes, validNonCyclicWires, src.id, n.id, 'nfm_demod')
-        ) ||
-        sources.some((src) =>
-          isPathPassingThroughKind(nodes, validNonCyclicWires, src.id, n.id, 'am_demod')
-        );
+      const hasDemod = sources.some((src) =>
+        isPathPassingThroughAnyKind(nodes, validNonCyclicWires, src.id, n.id, [
+          ...AUDIO_DEMOD_KINDS,
+          'stereo_decoder',
+        ])
+      );
       if (!hasDemod) {
         pushIssue({
           id: `issue-nodemod-${n.id}`,
           severity: 'error',
           code: 'MISSING_DEMOD_FOR_AUDIO',
-          message: `"${n.title}" cannot receive raw IQ directly — insert a Demodulator (WBFM / NFM / AM) upstream.`,
+          message: `"${n.title}" cannot receive raw IQ directly — insert a Demodulator upstream.`,
           nodeId: n.id,
         });
       }
@@ -424,17 +479,13 @@ export function analyzeDspDag(graph: DspGraphConfig): DagAnalysisResult {
   // 5. Select active demodulator from topological execution order
   const orderIndex = new Map(topologicalOrder.map((id, idx) => [id, idx]));
   const reachableDemods = nodes
-    .filter(
-      (n) =>
-        reachableFromSource.has(n.id) &&
-        (n.kind === 'wbfm_demod' || n.kind === 'nfm_demod' || n.kind === 'am_demod')
-    )
+    .filter((n) => reachableFromSource.has(n.id) && audioDemodSet.has(n.kind))
     .sort((a, b) => (orderIndex.get(a.id) ?? 999) - (orderIndex.get(b.id) ?? 999));
 
   const activeAudioSinks = nodes.filter(
     (n) => n.kind === 'audio_sink' && reachableFromSource.has(n.id)
   );
-  let activeDemod =
+  const activeDemod =
     reachableDemods.find((d) =>
       activeAudioSinks.some((sink) => canReachNode(validNonCyclicWires, d.id, sink.id))
     ) ?? reachableDemods[0];
@@ -452,8 +503,6 @@ export function analyzeDspDag(graph: DspGraphConfig): DagAnalysisResult {
     cyclicNodeIds,
     nodeIssues,
     issues,
-    activeDemodKind: activeDemod
-      ? (activeDemod.kind as 'wbfm_demod' | 'nfm_demod' | 'am_demod')
-      : null,
+    activeDemodKind: activeDemod ? (activeDemod.kind as DemodulatorNodeKind) : null,
   };
 }

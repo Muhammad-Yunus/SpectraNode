@@ -1,46 +1,43 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Activity,
-  AlertCircle,
-  AlertTriangle,
   Check,
-  CheckCircle2,
   Copy,
   Cpu,
   FolderKanban,
-  Info,
   Library,
   Pencil,
   Plus,
   RotateCcw,
+  Search,
   Settings,
   Trash2,
   X,
 } from 'lucide-react';
-import { NODE_LIBRARY_CATALOG, RF_PRESETS } from '../data/defaultGraph';
 import {
-  DagAnalysisResult,
+  NODE_LIBRARY_CATALOG,
+  NODE_LIBRARY_GROUPS,
+  NodeLibraryGroup,
+  RF_PRESETS,
+} from '../data/defaultGraph';
+import {
   DspNode,
   DspProject,
   HardwareDiagnostics,
   PresetConfig,
   ProjectTemplateId,
 } from '../types/dsp';
-import { getPortAcceptedTypes } from '../dsp/dagValidator';
 
 export type RailTab =
   | 'workspace'
   | 'library'
   | 'hardware'
   | 'presets'
-  | 'inspector'
   | 'settings'
   | null;
 
 interface LeftRailProps {
   activeTab: RailTab;
-  selectedNode: DspNode | null;
-  dagAnalysis: DagAnalysisResult;
   hardwareDiagnostics: HardwareDiagnostics;
   fftSmoothing: number;
   waterfallPalette: 'viridis' | 'plasma';
@@ -66,7 +63,6 @@ const RAIL_ITEMS: Array<{ id: Exclude<RailTab, null>; label: string; icon: React
   { id: 'library', label: 'Node Library', icon: <Library size={18} strokeWidth={1.75} /> },
   { id: 'hardware', label: 'Hardware', icon: <Cpu size={18} strokeWidth={1.75} /> },
   { id: 'presets', label: 'Presets', icon: <Activity size={18} strokeWidth={1.75} /> },
-  { id: 'inspector', label: 'Inspector', icon: <Info size={18} strokeWidth={1.75} /> },
   { id: 'settings', label: 'Settings', icon: <Settings size={18} strokeWidth={1.75} /> },
 ];
 
@@ -79,8 +75,6 @@ const PROJECT_TEMPLATES: Array<{ id: ProjectTemplateId; label: string; sub: stri
 
 export const LeftRail: React.FC<LeftRailProps> = ({
   activeTab,
-  selectedNode,
-  dagAnalysis,
   hardwareDiagnostics,
   fftSmoothing,
   waterfallPalette,
@@ -105,6 +99,21 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   const [creatingProject, setCreatingProject] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
+  const [libSearch, setLibSearch] = useState('');
+  const [libGroup, setLibGroup] = useState<NodeLibraryGroup>('all');
+
+  const filteredLibrary = useMemo(() => {
+    const q = libSearch.trim().toLowerCase();
+    return NODE_LIBRARY_CATALOG.filter((item) => {
+      if (libGroup !== 'all' && item.group !== libGroup) return false;
+      if (!q) return true;
+      return (
+        item.title.toLowerCase().includes(q) ||
+        item.description.toLowerCase().includes(q) ||
+        item.kind.toLowerCase().includes(q)
+      );
+    });
+  }, [libSearch, libGroup]);
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -152,7 +161,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
       </aside>
 
       {activeTab && (
-        <div className="absolute left-[72px] top-3 w-[288px] max-h-[calc(100%-24px)] overflow-y-auto dsp-scroll rounded-[14px] bg-white/95 backdrop-blur-md border border-[#E2E8F0] shadow-[0_12px_32px_rgba(15,23,42,0.12)] p-3.5 z-50">
+        <div className="absolute left-[72px] top-3 w-[328px] max-h-[calc(100%-24px)] overflow-y-auto dsp-scroll rounded-[14px] bg-white/95 backdrop-blur-md border border-[#E2E8F0] shadow-[0_12px_32px_rgba(15,23,42,0.12)] p-3.5 z-50">
           <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-slate-100">
             <h3 className="text-[13px] font-bold text-[#0F172A] capitalize">
               {RAIL_ITEMS.find((r) => r.id === activeTab)?.label}
@@ -160,41 +169,85 @@ export const LeftRail: React.FC<LeftRailProps> = ({
             <button
               type="button"
               onClick={() => onToggleTab(null)}
-              className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+              className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
             >
               <X size={14} />
             </button>
           </div>
 
           {activeTab === 'library' && (
-            <div className="space-y-2">
-              <p className="text-[11px] text-slate-500 pb-1">
-                Click any DSP block to spawn it onto the node canvas.
-              </p>
-              {NODE_LIBRARY_CATALOG.map((item) => (
-                <button
-                  key={item.kind}
-                  type="button"
-                  onClick={() => {
-                    const offset = Math.floor(Math.random() * 60);
-                    onSpawnNode(item.createNode(440 + offset, 120 + offset));
-                  }}
-                  className="w-full text-left p-2.5 rounded-[10px] border border-slate-200 hover:border-blue-300 hover:bg-blue-50/30 transition-colors group"
-                >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="text-[12px] font-semibold text-[#0F172A]">{item.title}</span>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <span className="px-1.5 py-[1px] rounded bg-slate-100 text-[9.5px] font-semibold text-slate-600 font-mono-tabular">
-                        {item.ioSignature}
+            <div className="space-y-2.5">
+              <div className="relative">
+                <Search
+                  size={13}
+                  className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+                />
+                <input
+                  type="text"
+                  value={libSearch}
+                  onChange={(e) => setLibSearch(e.target.value)}
+                  placeholder={`Search ${NODE_LIBRARY_CATALOG.length} DSP blocks...`}
+                  className="w-full h-[30px] pl-7 pr-2.5 rounded-[8px] border border-slate-200 bg-slate-50 text-[11.5px] text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-indigo-300"
+                />
+              </div>
+
+              <div className="flex flex-wrap gap-1 p-1 rounded-[8px] bg-slate-100">
+                {NODE_LIBRARY_GROUPS.map((grp) => {
+                  const active = libGroup === grp.id;
+                  return (
+                    <button
+                      key={grp.id}
+                      type="button"
+                      onClick={() => setLibGroup(grp.id)}
+                      className={`px-2 py-1 rounded-[6px] text-[10.5px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                        active
+                          ? 'bg-white text-slate-900 font-semibold shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {grp.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="text-[10.5px] text-slate-400 px-0.5">
+                Showing {filteredLibrary.length} of {NODE_LIBRARY_CATALOG.length} blocks · Click to spawn
+              </div>
+
+              <div className="space-y-1.5">
+                {filteredLibrary.map((item) => (
+                  <button
+                    key={item.kind}
+                    type="button"
+                    onClick={() => {
+                      const offset = Math.floor(Math.random() * 60);
+                      onSpawnNode(item.createNode(440 + offset, 120 + offset));
+                    }}
+                    className="w-full text-left p-2.5 rounded-[10px] border border-slate-200 hover:border-blue-300 hover:bg-blue-50/30 transition-colors group cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-[12px] font-semibold text-[#0F172A] truncate">
+                        {item.title}
                       </span>
-                      <Plus size={13} className="text-slate-400 group-hover:text-blue-600" />
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="text-[10px] font-mono-tabular text-slate-500">
+                          {item.ioSignature}
+                        </span>
+                        <Plus size={13} className="text-slate-400 group-hover:text-blue-600" />
+                      </div>
                     </div>
+                    <p className="text-[10.5px] text-slate-500 mt-0.5 leading-snug">
+                      {item.description}
+                    </p>
+                  </button>
+                ))}
+                {filteredLibrary.length === 0 && (
+                  <div className="py-6 text-center text-[11.5px] text-slate-400">
+                    No DSP blocks match "{libSearch}".
                   </div>
-                  <p className="text-[10.5px] text-slate-500 mt-0.5 leading-snug">
-                    {item.description}
-                  </p>
-                </button>
-              ))}
+                )}
+              </div>
             </div>
           )}
 
@@ -208,7 +261,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
               <button
                 type="button"
                 onClick={onOpenHardwareModal}
-                className="w-full py-2 px-3 rounded-[9px] bg-[#2563EB] hover:bg-blue-700 text-white font-semibold text-[12px] transition-colors"
+                className="w-full py-2 px-3 rounded-[9px] bg-[#2563EB] hover:bg-blue-700 text-white font-semibold text-[12px] transition-colors cursor-pointer"
               >
                 Configure RTL-SDR WebUSB
               </button>
@@ -437,98 +490,6 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                   </button>
                 );
               })}
-            </div>
-          )}
-
-          {activeTab === 'inspector' && (
-            <div className="space-y-2.5 text-[11.5px]">
-              {/* Live DAG Validation Summary */}
-              <div
-                className={`p-2.5 rounded-[9px] border space-y-1.5 ${
-                  dagAnalysis.status === 'error'
-                    ? 'bg-rose-50 border-rose-200 text-rose-900'
-                    : dagAnalysis.status === 'warning'
-                    ? 'bg-amber-50 border-amber-200 text-amber-900'
-                    : 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                }`}
-              >
-                <div className="flex items-center justify-between font-semibold text-[11px]">
-                  <span className="flex items-center gap-1.5">
-                    {dagAnalysis.status === 'error' ? (
-                      <AlertCircle size={13} className="text-rose-600" />
-                    ) : dagAnalysis.status === 'warning' ? (
-                      <AlertTriangle size={13} className="text-amber-600" />
-                    ) : (
-                      <CheckCircle2 size={13} className="text-emerald-600" />
-                    )}
-                    DAG Flow Validation
-                  </span>
-                  <span className="font-mono-tabular text-[10px]">
-                    {dagAnalysis.topologicalOrder.length} nodes
-                  </span>
-                </div>
-                {dagAnalysis.issues.length === 0 ? (
-                  <p className="text-[10.5px] opacity-90">
-                    All interconnections valid & acyclic. Active demod:{' '}
-                    {dagAnalysis.activeDemodKind ?? 'none'}.
-                  </p>
-                ) : (
-                  <ul className="space-y-1 text-[10.5px]">
-                    {dagAnalysis.issues.map((issue) => (
-                      <li key={issue.id} className="leading-snug">
-                        • {issue.message}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
-              {selectedNode ? (
-                <div className="space-y-2">
-                  <div className="p-2.5 rounded-[9px] bg-slate-50 border border-slate-200">
-                    <div className="font-semibold text-[#0F172A]">{selectedNode.title}</div>
-                    <div className="text-[10.5px] text-slate-500 font-mono-tabular mt-0.5">
-                      ID: {selectedNode.id}
-                    </div>
-                    <div className="text-[10.5px] text-slate-500 font-mono-tabular">
-                      Position: ({selectedNode.x}, {selectedNode.y})
-                    </div>
-                  </div>
-
-                  <div className="p-2.5 rounded-[9px] bg-slate-50 border border-slate-200 space-y-1">
-                    <div className="text-[10.5px] font-semibold text-slate-700">
-                      Port Signal Contract
-                    </div>
-                    <div className="text-[10.5px] text-slate-600">
-                      In:{' '}
-                      {selectedNode.inputs.length === 0
-                        ? 'None (Source)'
-                        : selectedNode.inputs
-                            .map((p) =>
-                              getPortAcceptedTypes(p)
-                                .map((t) => t.toUpperCase())
-                                .join(' | ')
-                            )
-                            .join(', ')}
-                    </div>
-                    <div className="text-[10.5px] text-slate-600">
-                      Out:{' '}
-                      {selectedNode.outputs.length === 0
-                        ? 'None (Sink / Decoder)'
-                        : selectedNode.outputs.map((p) => p.signalType.toUpperCase()).join(', ')}
-                    </div>
-                  </div>
-
-                  <div className="text-[11px] font-semibold text-slate-700 pt-0.5">Parameters</div>
-                  <pre className="p-2 rounded-[8px] bg-[#0F172A] text-sky-300 font-mono-tabular text-[10.5px] overflow-x-auto">
-                    {JSON.stringify(selectedNode.params, null, 2)}
-                  </pre>
-                </div>
-              ) : (
-                <p className="text-slate-500 text-[11px]">
-                  Click any node on the canvas to inspect its live parameters and port contract.
-                </p>
-              )}
             </div>
           )}
 

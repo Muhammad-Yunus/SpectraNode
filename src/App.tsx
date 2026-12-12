@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_GRAPH_CONFIG } from './data/defaultGraph';
-import { analyzeDspDag, isPathPassingThroughKind } from './dsp/dagValidator';
+import { AUDIO_DEMOD_KINDS, analyzeDspDag, isPathPassingThroughKind } from './dsp/dagValidator';
 import { DspProcessor, DspRunParams } from './dsp/dspEngine';
 import { RtlSdrWebUsbDriver } from './hardware/rtlsdrWebUsb';
 import {
@@ -21,6 +21,7 @@ import { LeftRail, RailTab } from './components/LeftRail';
 import { NodeGraphCanvas } from './components/canvas/NodeGraphCanvas';
 import { BottomDock } from './components/dock/BottomDock';
 import { HardwareModal } from './components/HardwareModal';
+import { BlockPropertiesDrawer } from './components/BlockPropertiesDrawer';
 
 function cloneDefaultGraph(): DspGraphConfig {
   return JSON.parse(JSON.stringify(DEFAULT_GRAPH_CONFIG)) as DspGraphConfig;
@@ -172,13 +173,27 @@ export default function App() {
     sampleRateHz: graph.sampleRateHz,
     agcLevel: 54,
     agcConnected: true,
+    dcBlockerOnly: false,
+    iqBalancerConnected: false,
+    iqGainImbalance: 0,
+    iqPhaseSkewDeg: 0,
+    noiseBlankerConnected: false,
+    nbThreshold: 4.5,
     firConnected: true,
+    firTaps: 63,
+    windowType: 'hamming',
     bandwidthHz: graph.bandwidthHz,
     centerOffsetHz: graph.centerOffsetHz,
+    bfoOffsetHz: 0,
     squelchEnabled: false,
     squelchThresholdDb: -48,
     demodMode: 'wbfm',
+    ssbSideband: 'USB',
+    samPllBwHz: 120,
     rdsConnected: true,
+    notchConnected: false,
+    notchFreqHz: 1000,
+    notchQ: 18,
     audioFilterConnected: false,
     audioSinkConnected: true,
     deEmphasisUs: 75,
@@ -188,6 +203,14 @@ export default function App() {
     audioHpfHz: 300,
     audioLpfHz: 3400,
     audioGainDb: 0,
+    nrStrength: 0,
+    cwPeakConnected: false,
+    cwPeakFreqHz: 700,
+    cwPeakQ: 10,
+    vadConnected: false,
+    vadThresholdDb: -42,
+    limiterConnected: false,
+    limiterCeilingDb: -2,
     demodEnabled: true,
     volume: 65,
     iqRecorderConnected: false,
@@ -198,33 +221,45 @@ export default function App() {
 
   useEffect(() => {
     const { reachableFromSource, invalidWireIds } = dagAnalysis;
+    const findActive = (kind: DspNode['kind']) =>
+      graph.nodes.find(
+        (n) => n.kind === kind && reachableFromSource.has(n.id) && !n.params.bypassed
+      );
+
     const srcNode = graph.nodes.find((n) => n.kind === 'rtl_source');
-    const agcNode = graph.nodes.find(
-      (n) => n.kind === 'dc_agc' && reachableFromSource.has(n.id)
-    );
-    const firNode = graph.nodes.find(
-      (n) => n.kind === 'freq_xlating_fir' && reachableFromSource.has(n.id)
-    );
-    const squelchNode = graph.nodes.find(
-      (n) => n.kind === 'squelch' && reachableFromSource.has(n.id)
-    );
+    const agcNode = findActive('dc_agc');
+    const dcBlockerNode = findActive('dc_blocker');
+    const iqBalNode = findActive('iq_balancer');
+    const nbNode = findActive('noise_blanker');
+    const firNode = findActive('freq_xlating_fir');
+    const ddcNode = findActive('ddc_mixer');
+    const ncoNode = findActive('nco_oscillator');
+    const cordicNode = findActive('cordic_rotator');
+    const bfoNode = findActive('bfo_oscillator');
+    const cicNode = findActive('cic_filter');
+    const squelchNode = findActive('squelch');
     const rdsNode = graph.nodes.find(
       (n) => n.kind === 'rds_decoder' && reachableFromSource.has(n.id)
     );
     const audioNode = graph.nodes.find(
       (n) => n.kind === 'audio_sink' && reachableFromSource.has(n.id)
     );
-    const audioFilterNode = graph.nodes.find(
-      (n) => n.kind === 'audio_filter' && reachableFromSource.has(n.id)
-    );
+    const audioFilterNode = findActive('audio_filter');
+    const deEmphNode = findActive('fm_deemphasis');
+    const stereoNode = findActive('stereo_decoder');
+    const notchNode = findActive('notch_filter');
+    const dnrNode = findActive('digital_nr');
+    const wienerNode = findActive('wiener_nr');
+    const cwPeakNode = findActive('cw_peak_filter');
+    const vadNode = findActive('vad_detector');
+    const limiterNode = findActive('audio_limiter');
     const iqRecorderNode = graph.nodes.find(
       (n) => n.kind === 'iq_recorder' && reachableFromSource.has(n.id)
     );
 
+    const demodKindSet = new Set<string>(AUDIO_DEMOD_KINDS);
     const reachableDemods = graph.nodes.filter(
-      (n) =>
-        reachableFromSource.has(n.id) &&
-        (n.kind === 'wbfm_demod' || n.kind === 'nfm_demod' || n.kind === 'am_demod')
+      (n) => reachableFromSource.has(n.id) && !n.params.bypassed && demodKindSet.has(n.kind)
     );
     const activeDemodNode =
       (audioNode
@@ -235,28 +270,49 @@ export default function App() {
 
     const demodMode: DspRunParams['demodMode'] = !activeDemodNode
       ? 'none'
-      : activeDemodNode.kind === 'nfm_demod'
+      : activeDemodNode.kind === 'nfm_demod' || activeDemodNode.kind === 'quadrature_demod'
       ? 'nfm'
-      : activeDemodNode.kind === 'am_demod'
+      : activeDemodNode.kind === 'am_demod' || activeDemodNode.kind === 'envelope_detector'
       ? 'am'
+      : activeDemodNode.kind === 'sam_demod'
+      ? 'sam'
+      : activeDemodNode.kind === 'ssb_weaver_demod'
+      ? 'ssb'
       : 'wbfm';
 
-    const agcConnected = Boolean(agcNode);
-    const firConnected = Boolean(firNode);
-    const squelchConnected = Boolean(squelchNode);
+    const isInAudioChain = (n?: DspNode) =>
+      Boolean(
+        n &&
+          activeDemodNode &&
+          audioNode &&
+          isReachable(graph.wires, activeDemodNode.id, n.id, invalidWireIds) &&
+          isReachable(graph.wires, n.id, audioNode.id, invalidWireIds)
+      );
+
+    const agcConnected = Boolean(agcNode || dcBlockerNode);
+    const dcBlockerOnly = Boolean(!agcNode && dcBlockerNode);
+    const firConnected = Boolean(firNode || ddcNode || cicNode);
     const rdsConnected = Boolean(rdsNode);
     const audioSinkConnected = Boolean(
       audioNode &&
         activeDemodNode &&
         isReachable(graph.wires, activeDemodNode.id, audioNode.id, invalidWireIds)
     );
-    const audioFilterConnected = Boolean(
-      audioFilterNode &&
-        activeDemodNode &&
-        audioNode &&
-        isReachable(graph.wires, activeDemodNode.id, audioFilterNode.id, invalidWireIds) &&
-        isReachable(graph.wires, audioFilterNode.id, audioNode.id, invalidWireIds)
+    const audioFilterConnected = isInAudioChain(audioFilterNode);
+    const notchConnected = isInAudioChain(notchNode);
+    const cwPeakConnected = isInAudioChain(cwPeakNode);
+    const vadConnected = isInAudioChain(vadNode);
+    const limiterConnected = isInAudioChain(limiterNode);
+    const activeNrStrength = Math.max(
+      isInAudioChain(dnrNode) ? dnrNode?.params.nrStrength ?? 50 : 0,
+      isInAudioChain(wienerNode) ? wienerNode?.params.nrStrength ?? 55 : 0
     );
+
+    const combinedOffsetHz =
+      (firNode ? firNode.params.centerOffsetHz ?? graph.centerOffsetHz : 0) +
+      (ddcNode?.params.ncoFreqHz ?? 0) +
+      (ncoNode?.params.ncoFreqHz ?? 0) +
+      (cordicNode?.params.ncoFreqHz ?? 0);
 
     let iqRecorderSource: 'raw' | 'agc' | 'fir' = 'agc';
     if (iqRecorderNode && srcNode) {
@@ -289,22 +345,50 @@ export default function App() {
       sampleRateHz: graph.sampleRateHz,
       agcLevel: agcNode?.params.agcLevel ?? 54,
       agcConnected,
+      dcBlockerOnly,
+      iqBalancerConnected: Boolean(iqBalNode),
+      iqGainImbalance: iqBalNode?.params.iqGainImbalance ?? 0,
+      iqPhaseSkewDeg: iqBalNode?.params.iqPhaseSkewDeg ?? 0,
+      noiseBlankerConnected: Boolean(nbNode),
+      nbThreshold: nbNode?.params.nbThreshold ?? 4.5,
       firConnected,
-      bandwidthHz: firNode?.params.bandwidthHz ?? graph.bandwidthHz,
-      centerOffsetHz: firNode?.params.centerOffsetHz ?? graph.centerOffsetHz,
-      squelchEnabled: squelchConnected,
+      firTaps: firNode?.params.firTaps ?? 63,
+      windowType: firNode?.params.windowType ?? 'hamming',
+      bandwidthHz: firNode?.params.bandwidthHz ?? ddcNode?.params.bandwidthHz ?? graph.bandwidthHz,
+      centerOffsetHz: combinedOffsetHz,
+      bfoOffsetHz: bfoNode?.params.bfoOffsetHz ?? 0,
+      squelchEnabled: Boolean(squelchNode),
       squelchThresholdDb: squelchNode?.params.thresholdDb ?? -48,
       demodMode,
+      ssbSideband: activeDemodNode?.params.ssbSideband ?? 'USB',
+      samPllBwHz: activeDemodNode?.params.samPllBwHz ?? 120,
       rdsConnected,
+      notchConnected,
+      notchFreqHz: notchNode?.params.notchFreqHz ?? 1000,
+      notchQ: notchNode?.params.notchQ ?? 18,
       audioFilterConnected,
       audioSinkConnected,
-      deEmphasisUs: activeDemodNode?.params.deEmphasisUs ?? 75,
-      stereoMode: activeDemodNode?.params.stereoMode ?? true,
+      deEmphasisUs:
+        isInAudioChain(deEmphNode)
+          ? deEmphNode?.params.deEmphasisUs ?? 75
+          : activeDemodNode?.params.deEmphasisUs ?? 75,
+      stereoMode:
+        isInAudioChain(stereoNode)
+          ? stereoNode?.params.stereoMode ?? true
+          : activeDemodNode?.params.stereoMode ?? true,
       nfmDeviationHz: activeDemodNode?.params.nfmDeviationHz ?? 5000,
       amAgcEnabled: activeDemodNode?.params.amAgcEnabled ?? true,
       audioHpfHz: audioFilterNode?.params.audioHpfHz ?? 300,
       audioLpfHz: audioFilterNode?.params.audioLpfHz ?? 3400,
       audioGainDb: audioFilterNode?.params.audioGainDb ?? 0,
+      nrStrength: activeNrStrength,
+      cwPeakConnected,
+      cwPeakFreqHz: cwPeakNode?.params.cwPeakFreqHz ?? 700,
+      cwPeakQ: cwPeakNode?.params.cwPeakQ ?? 10,
+      vadConnected,
+      vadThresholdDb: vadNode?.params.vadThresholdDb ?? -42,
+      limiterConnected,
+      limiterCeilingDb: limiterNode?.params.limiterCeilingDb ?? -2,
       demodEnabled: Boolean(activeDemodNode?.params.demodEnabled),
       volume: audioNode?.params.volume ?? 65,
       iqRecorderConnected: Boolean(iqRecorderNode),
@@ -338,9 +422,21 @@ export default function App() {
           ? 'NFM Demodulator'
           : p.demodMode === 'am'
           ? 'AM Demodulator'
+          : p.demodMode === 'sam'
+          ? 'Synchronous AM'
+          : p.demodMode === 'ssb'
+          ? 'SSB Weaver Demodulator'
           : 'WBFM Demodulator';
       const modLabel =
-        p.demodMode === 'nfm' ? 'NFM' : p.demodMode === 'am' ? 'AM' : 'WBFM';
+        p.demodMode === 'nfm'
+          ? 'NFM'
+          : p.demodMode === 'am'
+          ? 'AM'
+          : p.demodMode === 'sam'
+          ? 'SAM'
+          : p.demodMode === 'ssb'
+          ? p.ssbSideband
+          : 'WBFM';
 
       setRdsState(rds);
       setOverviewRows([
@@ -395,6 +491,10 @@ export default function App() {
               ? `${p.deEmphasisUs}µs • ${rds.stereoPilot ? 'Stereo Pilot Locked' : 'Mono Baseband'}`
               : p.demodMode === 'nfm'
               ? `±${(p.nfmDeviationHz / 1000).toFixed(1)} kHz dev • ${p.deEmphasisUs}µs`
+              : p.demodMode === 'sam'
+              ? `PLL ${p.samPllBwHz} Hz • Sync Carrier`
+              : p.demodMode === 'ssb'
+              ? `${p.ssbSideband} Weaver • BFO ${p.bfoOffsetHz} Hz`
               : `Envelope AGC ${p.amAgcEnabled ? 'On' : 'Off'}`
             : `Audio Demodulator: Off (${p.deEmphasisUs}µs)`,
         },
@@ -1148,8 +1248,6 @@ export default function App() {
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <LeftRail
           activeTab={activeRailTab}
-          selectedNode={selectedNode}
-          dagAnalysis={dagAnalysis}
           hardwareDiagnostics={hardwareDiagnostics}
           fftSmoothing={fftSmoothing}
           waterfallPalette={waterfallPalette}
@@ -1202,6 +1300,32 @@ export default function App() {
           onDeleteWire={handleDeleteWire}
           onZoomChange={setZoom}
           onPanChange={setPan}
+        />
+
+        <BlockPropertiesDrawer
+          node={selectedNode}
+          nodes={graph.nodes}
+          wires={graph.wires}
+          dagAnalysis={dagAnalysis}
+          centerFreqHz={graph.centerFreqHz}
+          sampleRateHz={graph.sampleRateHz}
+          rfGainDb={graph.rfGainDb}
+          ppmCorrection={ppmCorrection}
+          bandwidthHz={graph.bandwidthHz}
+          centerOffsetHz={graph.centerOffsetHz}
+          hardwareDiagnostics={hardwareDiagnostics}
+          rdsState={rdsState}
+          lastSnrDb={lastSnrRef.current}
+          recordedBytes={recordedBytes}
+          onClose={() => setSelectedNodeId(null)}
+          onSelectNode={setSelectedNodeId}
+          onDeleteNode={handleDeleteNode}
+          onUpdateNodeParams={handleUpdateNodeParams}
+          onChangeFreqHz={handleChangeFreqHz}
+          onChangeSampleRate={handleChangeSampleRate}
+          onChangeGain={handleChangeGain}
+          onChangePpm={handleChangePpm}
+          onOpenHardwareModal={() => setHardwareModalOpen(true)}
         />
       </div>
 
