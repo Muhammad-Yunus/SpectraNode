@@ -75,6 +75,8 @@ const IDLE_TRACKER: GeoTrackerSnapshot = {
 export default function App() {
   const [graph, setGraph] = useState<DspGraphConfig>(() => cloneDefaultGraph());
   const [isPlaying, setIsPlaying] = useState(false);
+  const isPlayingRef = useRef(false);
+  isPlayingRef.current = isPlaying;
   const [zoom, setZoom] = useState(() => {
     if (typeof window !== 'undefined' && window.innerWidth < 1390) {
       return Number(Math.max(0.75, (window.innerWidth - 90) / 1380).toFixed(2));
@@ -90,6 +92,18 @@ export default function App() {
   const [fftSmoothing, setFftSmoothing] = useState(0.58);
   const [waterfallPalette, setWaterfallPalette] = useState<'viridis' | 'plasma'>('viridis');
   const [ppmCorrection, setPpmCorrection] = useState(0);
+  const latestRfConfigRef = useRef({
+    centerFreqHz: graph.centerFreqHz,
+    sampleRateHz: graph.sampleRateHz,
+    rfGainDb: graph.rfGainDb,
+    ppmCorrection,
+  });
+  latestRfConfigRef.current = {
+    centerFreqHz: graph.centerFreqHz,
+    sampleRateHz: graph.sampleRateHz,
+    rfGainDb: graph.rfGainDb,
+    ppmCorrection,
+  };
 
   // SQLite Isolated Multi-Project Workspace State
   const [projectsList, setProjectsList] = useState<DspProject[]>([]);
@@ -572,8 +586,9 @@ export default function App() {
     []
   );
 
-  // Hot-plug disconnect & previously-paired WebUSB auto-reconnect
+  // Hot-plug disconnect, previously-paired WebUSB auto-reconnect (always stopped on fresh load), & clean unload
   useEffect(() => {
+    let mounted = true;
     const usb = usbDriverRef.current!;
     usb.onDisconnect((diag) => {
       setHardwareDiagnostics(diag);
@@ -583,14 +598,45 @@ export default function App() {
       setTrackerState(IDLE_TRACKER);
     });
 
+    const initialRf = { ...latestRfConfigRef.current };
     void usb
-      .tryAutoReconnect(graph.centerFreqHz, graph.sampleRateHz, graph.rfGainDb)
-      .then((diag) => {
-        if (diag && diag.connected) {
-          setHardwareDiagnostics(diag);
-          setIsPlaying(true);
+      .tryAutoReconnect(initialRf.centerFreqHz, initialRf.sampleRateHz, initialRf.rfGainDb)
+      .then(async (diag) => {
+        if (!mounted || !diag || !diag.connected) return;
+        const target = latestRfConfigRef.current;
+        if (target.ppmCorrection !== 0 && usb.isOpen()) {
+          await usb.setFreqCorrectionPpm(target.ppmCorrection);
         }
+        if (
+          usb.isOpen() &&
+          (target.centerFreqHz !== initialRf.centerFreqHz ||
+            target.sampleRateHz !== initialRf.sampleRateHz ||
+            target.rfGainDb !== initialRf.rfGainDb)
+        ) {
+          await usb.resync(target.centerFreqHz, target.sampleRateHz, target.rfGainDb, false);
+        }
+        if (!mounted) return;
+        if (usb.isOpen()) {
+          setHardwareDiagnostics(usb.getDiagnostics('connected'));
+        } else {
+          setHardwareDiagnostics(diag);
+        }
+        dspRef.current?.audioSink.setEnabled(false);
+        setIsPlaying(false);
       });
+
+    const handlePageHide = () => {
+      usb.stopStreaming();
+      dspRef.current?.audioSink.setEnabled(false);
+      void usb.close();
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      mounted = false;
+      window.removeEventListener('pagehide', handlePageHide);
+      usb.stopStreaming();
+      dspRef.current?.audioSink.setEnabled(false);
+    };
     // Only run auto-reconnect once on mount
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -707,7 +753,7 @@ export default function App() {
       setRdsState(IDLE_RDS);
       setTrackerState(IDLE_TRACKER);
 
-      if (!usbDriverRef.current?.isOpen() && !cu8BufferRef.current) {
+      if ((!usbDriverRef.current?.isOpen() && !cu8BufferRef.current) || !isPlayingRef.current) {
         setOverviewRows(buildIdleOverview(proj.graph));
       }
 
@@ -718,7 +764,7 @@ export default function App() {
             proj.graph.centerFreqHz,
             proj.graph.sampleRateHz,
             proj.graph.rfGainDb,
-            isPlaying
+            isPlayingRef.current
           )
           .then(() => {
             if (usbDriverRef.current?.isOpen()) {
@@ -727,7 +773,7 @@ export default function App() {
           });
       }
     },
-    [buildIdleOverview, isPlaying]
+    [buildIdleOverview]
   );
 
   // Load isolated projects from SQLite on mount
@@ -1284,6 +1330,7 @@ export default function App() {
 
     // Unlock Web Audio synchronously inside user gesture before async USB control transfers
     void dspRef.current?.audioSink.ensureStarted();
+    dspRef.current?.rdsDecoder.reset();
     dspRef.current?.resetTransientState();
 
     if (hardwareDiagnostics.state === 'connected' && usbDriverRef.current?.isOpen()) {
@@ -1312,6 +1359,7 @@ export default function App() {
     }
 
     setIsPlaying(true);
+    void dspRef.current?.audioSink.ensureStarted();
   };
 
   const handleReSyncHardware = () => {

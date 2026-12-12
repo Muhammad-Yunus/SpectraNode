@@ -342,8 +342,10 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               endBin,
               dbMin: -100,
               dbSpan: 80,
-              liveActive: hardwareConnected,
-              standbyText: '3D Perspective Grid • Connect RTL-SDR to render terrain',
+              liveActive: hardwareConnected && isPlaying,
+              standbyText: hardwareConnected
+                ? '3D PAUSED — Click Play to stream IQ'
+                : '3D Perspective Grid • Connect RTL-SDR to render terrain',
               passbandCenterRatio: 0.5 + centerOffsetHz / activeSpanHz,
               passbandWidthRatio: bandwidthHz / activeSpanHz,
               xLabels: labels3d,

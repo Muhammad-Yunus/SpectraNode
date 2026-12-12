@@ -302,6 +302,15 @@ export class RtlSdrWebUsbDriver {
 
         await this.withTimeout(this.device.claimInterface(0), 2000, 'USB claimInterface');
         this.discoverBulkEndpoint();
+        try {
+          await this.withTimeout(
+            this.device.clearHalt('in', this.bulkInEndpoint),
+            500,
+            'USB clearHalt'
+          );
+        } catch {
+          // Endpoint wasn't halted or clearHalt not needed
+        }
 
         await this.initBaseband();
         await this.probeAndInitTuner();
@@ -818,6 +827,17 @@ export class RtlSdrWebUsbDriver {
       const wasStreaming = this.streaming;
       if (wasStreaming || this.readLoopPromise) {
         await this.stopStreamingAndWait();
+      }
+      if (this.device && this.device.opened) {
+        try {
+          await this.withTimeout(
+            this.device.clearHalt('in', this.bulkInEndpoint),
+            400,
+            'USB clearHalt'
+          );
+        } catch {
+          // Ignore if endpoint is not halted
+        }
       }
       await this.resetBuffer();
       await this.setSampleRateInternal(sampleRateHz);
