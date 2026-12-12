@@ -176,3 +176,22 @@ export interface DagAnalysisResult {
   issues: DagIssue[];
   activeDemodKind: 'wbfm_demod' | 'nfm_demod' | 'am_demod' | null;
 }
+
+export type ProjectTemplateId = 'wbfm_rds' | 'nfm_squelch' | 'airband_am' | 'fft_monitor';
+
+export interface DspProject {
+  id: string;
+  name: string;
+  description: string;
+  graph: DspGraphConfig;
+  zoom: number;
+  panX: number;
+  panY: number;
+  fftSmoothing: number;
+  waterfallPalette: 'viridis' | 'plasma';
+  ppmCorrection: number;
+  isActive: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+

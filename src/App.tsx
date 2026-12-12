@@ -7,9 +7,11 @@ import {
   DspGraphConfig,
   DspNode,
   DspNodeParams,
+  DspProject,
   DspWire,
   HardwareDiagnostics,
   PresetConfig,
+  ProjectTemplateId,
   RdsDecodedFrame,
   SignalOverviewRow,
 } from './types/dsp';
@@ -75,6 +77,14 @@ export default function App() {
   const [fftSmoothing, setFftSmoothing] = useState(0.58);
   const [waterfallPalette, setWaterfallPalette] = useState<'viridis' | 'plasma'>('viridis');
   const [ppmCorrection, setPpmCorrection] = useState(0);
+
+  // SQLite Isolated Multi-Project Workspace State
+  const [projectsList, setProjectsList] = useState<DspProject[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [projectSyncState, setProjectSyncState] = useState<'synced' | 'saving' | 'error'>('synced');
+  const hydratedProjectRef = useRef(false);
+  const saveTimerRef = useRef<number | null>(null);
+  const skipNextAutoSaveRef = useRef(false);
 
   // Hardware & WebUSB state
   const usbDriverRef = useRef<RtlSdrWebUsbDriver | null>(null);
@@ -506,6 +516,244 @@ export default function App() {
     return undefined;
   }, [hardwareDiagnostics.state, isPlaying, updateLiveOverview]);
 
+  const applyProjectState = useCallback(
+    (proj: DspProject) => {
+      skipNextAutoSaveRef.current = true;
+      setActiveProjectId(proj.id);
+      setGraph(proj.graph);
+      setZoom(proj.zoom);
+      setPan({ x: proj.panX, y: proj.panY });
+      setFftSmoothing(proj.fftSmoothing);
+      setWaterfallPalette(proj.waterfallPalette);
+      setPpmCorrection(proj.ppmCorrection);
+      setSelectedNodeId(null);
+
+      dspRef.current?.rdsDecoder.reset();
+      dspRef.current?.resetTransientState();
+      dspRef.current?.clearRecordedCu8();
+      setRecordedBytes(0);
+      setRdsState(IDLE_RDS);
+
+      if (!usbDriverRef.current?.isOpen() && !cu8BufferRef.current) {
+        setOverviewRows(buildIdleOverview(proj.graph));
+      }
+
+      if (usbDriverRef.current?.isOpen()) {
+        void usbDriverRef.current.setFreqCorrectionPpm(proj.ppmCorrection);
+        void usbDriverRef.current
+          .resync(
+            proj.graph.centerFreqHz,
+            proj.graph.sampleRateHz,
+            proj.graph.rfGainDb,
+            isPlaying
+          )
+          .then(() => {
+            if (usbDriverRef.current?.isOpen()) {
+              setHardwareDiagnostics(usbDriverRef.current.getDiagnostics('connected'));
+            }
+          });
+      }
+    },
+    [buildIdleOverview, isPlaying]
+  );
+
+  // Load isolated projects from SQLite on mount
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/projects');
+        if (!res.ok) throw new Error('Failed to fetch projects');
+        const data = (await res.json()) as { projects: DspProject[] };
+        if (cancelled || !Array.isArray(data.projects) || data.projects.length === 0) return;
+        setProjectsList(data.projects);
+        const active = data.projects.find((p) => p.isActive) ?? data.projects[0];
+        applyProjectState(active);
+        hydratedProjectRef.current = true;
+        setProjectSyncState('synced');
+      } catch {
+        if (!cancelled) {
+          setProjectSyncState('error');
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const persistActiveProjectNow = useCallback(
+    async (projectId: string) => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      setProjectSyncState('saving');
+      try {
+        const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            graph,
+            zoom,
+            panX: pan.x,
+            panY: pan.y,
+            fftSmoothing,
+            waterfallPalette,
+            ppmCorrection,
+          }),
+        });
+        if (!res.ok) throw new Error('Save failed');
+        const data = (await res.json()) as { project: DspProject };
+        setProjectsList((prev) =>
+          prev.map((p) => (p.id === data.project.id ? data.project : p))
+        );
+        setProjectSyncState('synced');
+      } catch {
+        setProjectSyncState('error');
+      }
+    },
+    [graph, zoom, pan.x, pan.y, fftSmoothing, waterfallPalette, ppmCorrection]
+  );
+
+  // Debounced auto-save for the currently active isolated project
+  useEffect(() => {
+    if (!hydratedProjectRef.current || !activeProjectId) return;
+    if (skipNextAutoSaveRef.current) {
+      skipNextAutoSaveRef.current = false;
+      return;
+    }
+
+    setProjectsList((prev) =>
+      prev.map((p) =>
+        p.id === activeProjectId
+          ? {
+              ...p,
+              graph,
+              zoom,
+              panX: pan.x,
+              panY: pan.y,
+              fftSmoothing,
+              waterfallPalette,
+              ppmCorrection,
+              updatedAt: Date.now(),
+            }
+          : p
+      )
+    );
+
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    setProjectSyncState('saving');
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      void persistActiveProjectNow(activeProjectId);
+    }, 450);
+
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, [
+    activeProjectId,
+    graph,
+    zoom,
+    pan.x,
+    pan.y,
+    fftSmoothing,
+    waterfallPalette,
+    ppmCorrection,
+    persistActiveProjectNow,
+  ]);
+
+  const handleCreateProject = async (name: string, template: ProjectTemplateId) => {
+    if (activeProjectId) {
+      await persistActiveProjectNow(activeProjectId);
+    }
+    const res = await fetch('/api/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, template, activate: true }),
+    });
+    if (!res.ok) return;
+    const data = (await res.json()) as { project: DspProject };
+    setProjectsList((prev) => [
+      data.project,
+      ...prev.map((p) => ({ ...p, isActive: false })),
+    ]);
+    applyProjectState(data.project);
+    setProjectSyncState('synced');
+  };
+
+  const handleSelectProject = async (projectId: string) => {
+    if (projectId === activeProjectId) return;
+    if (activeProjectId) {
+      await persistActiveProjectNow(activeProjectId);
+    }
+    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/activate`, {
+      method: 'POST',
+    });
+    if (!res.ok) return;
+    const data = (await res.json()) as { project: DspProject };
+    setProjectsList((prev) =>
+      prev.map((p) =>
+        p.id === data.project.id ? data.project : { ...p, isActive: false }
+      )
+    );
+    applyProjectState(data.project);
+    setProjectSyncState('synced');
+  };
+
+  const handleRenameProject = async (projectId: string, name: string) => {
+    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+    if (!res.ok) return;
+    const data = (await res.json()) as { project: DspProject };
+    setProjectsList((prev) =>
+      prev.map((p) => (p.id === data.project.id ? data.project : p))
+    );
+  };
+
+  const handleDuplicateProject = async (projectId: string) => {
+    if (activeProjectId) {
+      await persistActiveProjectNow(activeProjectId);
+    }
+    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/duplicate`, {
+      method: 'POST',
+    });
+    if (!res.ok) return;
+    const data = (await res.json()) as { project: DspProject };
+    setProjectsList((prev) => [
+      data.project,
+      ...prev.map((p) => ({ ...p, isActive: false })),
+    ]);
+    applyProjectState(data.project);
+    setProjectSyncState('synced');
+  };
+
+  const handleDeleteProject = async (projectId: string) => {
+    const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) return;
+    const data = (await res.json()) as { projects: DspProject[] };
+    setProjectsList(data.projects);
+    if (projectId === activeProjectId) {
+      const nextActive = data.projects.find((p) => p.isActive) ?? data.projects[0];
+      if (nextActive) {
+        applyProjectState(nextActive);
+      }
+    }
+    setProjectSyncState('synced');
+  };
+
   // Hardware & RF Parameter Handlers
   const handleChangeFreqHz = (hz: number) => {
     setGraph((prev) => ({
@@ -903,6 +1151,9 @@ export default function App() {
           hardwareDiagnostics={hardwareDiagnostics}
           fftSmoothing={fftSmoothing}
           waterfallPalette={waterfallPalette}
+          projects={projectsList}
+          activeProjectId={activeProjectId}
+          projectSyncState={projectSyncState}
           onToggleTab={setActiveRailTab}
           onSpawnNode={handleSpawnNode}
           onOpenHardwareModal={() => setHardwareModalOpen(true)}
@@ -911,6 +1162,11 @@ export default function App() {
             setPan({ x: 0, y: 0 });
             setZoom(1);
           }}
+          onCreateProject={handleCreateProject}
+          onSelectProject={handleSelectProject}
+          onRenameProject={handleRenameProject}
+          onDuplicateProject={handleDuplicateProject}
+          onDeleteProject={handleDeleteProject}
           onSelectPreset={handleSelectPreset}
           onChangeFftSmoothing={setFftSmoothing}
           onChangeWaterfallPalette={setWaterfallPalette}

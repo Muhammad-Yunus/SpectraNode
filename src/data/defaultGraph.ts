@@ -1,4 +1,10 @@
-import { DspGraphConfig, DspNode, DspNodeKind, PresetConfig } from '../types/dsp';
+import type {
+  DspGraphConfig,
+  DspNode,
+  DspNodeKind,
+  PresetConfig,
+  ProjectTemplateId,
+} from '../types/dsp.ts';
 
 export const DEFAULT_GRAPH_CONFIG: DspGraphConfig = {
   version: '1.2',
@@ -610,3 +616,250 @@ export function getBandLabel(freqHz: number): string {
   if (mhz >= 1088.0 && mhz <= 1092.0) return 'ADS-B';
   return 'VHF/UHF';
 }
+
+export function createProjectTemplateGraph(template: ProjectTemplateId): DspGraphConfig {
+  const base = JSON.parse(JSON.stringify(DEFAULT_GRAPH_CONFIG)) as DspGraphConfig;
+
+  if (template === 'wbfm_rds') {
+    return base;
+  }
+
+  if (template === 'nfm_squelch') {
+    const freq = 162_400_000;
+    const bw = 25_000;
+    return {
+      version: '1.2',
+      centerFreqHz: freq,
+      sampleRateHz: 2_400_000,
+      rfGainDb: 'auto',
+      bandwidthHz: bw,
+      centerOffsetHz: 0,
+      nodes: [
+        { ...base.nodes[0], params: { centerFreqHz: freq, sampleRateHz: 2_400_000, rfGainDb: 'auto' } },
+        { ...base.nodes[1], x: 290, y: 205 },
+        { ...base.nodes[2], x: 525, y: 118, params: { bandwidthHz: bw, centerOffsetHz: 0 } },
+        {
+          id: 'node-squelch-1',
+          kind: 'squelch',
+          category: 'filter',
+          title: 'Power Squelch Gate',
+          x: 796,
+          y: 170,
+          width: 210,
+          inputs: [{ id: 'iq-in', label: 'IQ In', direction: 'in', signalType: 'iq' }],
+          outputs: [{ id: 'iq-out', label: 'Gated IQ', direction: 'out', signalType: 'iq' }],
+          params: { thresholdDb: -48 },
+        },
+        {
+          id: 'node-nfm-1',
+          kind: 'nfm_demod',
+          category: 'dsp',
+          title: 'NFM Demodulator',
+          x: 1052,
+          y: 36,
+          width: 216,
+          inputs: [{ id: 'iq-in', label: 'IQ In', direction: 'in', signalType: 'iq' }],
+          outputs: [{ id: 'audio-out', label: 'Audio Out', direction: 'out', signalType: 'audio' }],
+          params: { demodEnabled: true, nfmDeviationHz: 5000, deEmphasisUs: 75 },
+        },
+        { ...base.nodes[5], x: 1322, y: 18 },
+        { ...base.nodes[6], x: 1322, y: 248 },
+      ],
+      wires: [
+        {
+          id: 'wire-1',
+          sourceNodeId: 'node-rtl-source',
+          sourcePortId: 'iq-out',
+          targetNodeId: 'node-dc-agc',
+          targetPortId: 'iq-in',
+          badgeText: '2.4 MSPS IQ',
+          badgeTone: 'cyan',
+        },
+        {
+          id: 'wire-2',
+          sourceNodeId: 'node-dc-agc',
+          sourcePortId: 'iq-out',
+          targetNodeId: 'node-fir-filter',
+          targetPortId: 'iq-in',
+          badgeText: '25 kHz',
+          badgeTone: 'emerald',
+        },
+        {
+          id: 'wire-3',
+          sourceNodeId: 'node-fir-filter',
+          sourcePortId: 'iq-out',
+          targetNodeId: 'node-squelch-1',
+          targetPortId: 'iq-in',
+          badgeText: '25 kHz',
+          badgeTone: 'violet',
+        },
+        {
+          id: 'wire-4',
+          sourceNodeId: 'node-squelch-1',
+          sourcePortId: 'iq-out',
+          targetNodeId: 'node-nfm-1',
+          targetPortId: 'iq-in',
+          badgeText: 'Gated IQ',
+          badgeTone: 'emerald',
+        },
+        {
+          id: 'wire-5',
+          sourceNodeId: 'node-nfm-1',
+          sourcePortId: 'audio-out',
+          targetNodeId: 'node-audio-sink',
+          targetPortId: 'audio-in',
+          badgeText: '48 kHz Audio',
+          badgeTone: 'indigo',
+        },
+        {
+          id: 'wire-6',
+          sourceNodeId: 'node-nfm-1',
+          sourcePortId: 'audio-out',
+          targetNodeId: 'node-fft-waterfall',
+          targetPortId: 'sig-in',
+          badgeText: 'Audio Tap',
+          badgeTone: 'indigo',
+        },
+      ],
+    };
+  }
+
+  if (template === 'airband_am') {
+    const freq = 118_500_000;
+    const bw = 12_500;
+    return {
+      version: '1.2',
+      centerFreqHz: freq,
+      sampleRateHz: 1_800_000,
+      rfGainDb: 'auto',
+      bandwidthHz: bw,
+      centerOffsetHz: 0,
+      nodes: [
+        { ...base.nodes[0], params: { centerFreqHz: freq, sampleRateHz: 1_800_000, rfGainDb: 'auto' } },
+        { ...base.nodes[1], x: 290, y: 205 },
+        { ...base.nodes[2], x: 525, y: 118, params: { bandwidthHz: bw, centerOffsetHz: 0 } },
+        {
+          id: 'node-am-1',
+          kind: 'am_demod',
+          category: 'dsp',
+          title: 'AM Demodulator',
+          x: 804,
+          y: 66,
+          width: 216,
+          inputs: [{ id: 'iq-in', label: 'IQ In', direction: 'in', signalType: 'iq' }],
+          outputs: [{ id: 'audio-out', label: 'Audio Out', direction: 'out', signalType: 'audio' }],
+          params: { demodEnabled: true, amAgcEnabled: true },
+        },
+        {
+          id: 'node-audio-flt-1',
+          kind: 'audio_filter',
+          category: 'filter',
+          title: 'Audio Bandpass Filter',
+          x: 1072,
+          y: 66,
+          width: 216,
+          inputs: [{ id: 'audio-in', label: 'Audio In', direction: 'in', signalType: 'audio' }],
+          outputs: [{ id: 'audio-out', label: 'Filtered Audio', direction: 'out', signalType: 'audio' }],
+          params: { audioHpfHz: 300, audioLpfHz: 3400, audioGainDb: 0 },
+        },
+        { ...base.nodes[5], x: 1344, y: 22 },
+        { ...base.nodes[6], x: 1344, y: 254 },
+      ],
+      wires: [
+        {
+          id: 'wire-1',
+          sourceNodeId: 'node-rtl-source',
+          sourcePortId: 'iq-out',
+          targetNodeId: 'node-dc-agc',
+          targetPortId: 'iq-in',
+          badgeText: '1.8 MSPS IQ',
+          badgeTone: 'cyan',
+        },
+        {
+          id: 'wire-2',
+          sourceNodeId: 'node-dc-agc',
+          sourcePortId: 'iq-out',
+          targetNodeId: 'node-fir-filter',
+          targetPortId: 'iq-in',
+          badgeText: '12.5 kHz',
+          badgeTone: 'emerald',
+        },
+        {
+          id: 'wire-3',
+          sourceNodeId: 'node-fir-filter',
+          sourcePortId: 'iq-out',
+          targetNodeId: 'node-am-1',
+          targetPortId: 'iq-in',
+          badgeText: '12.5 kHz',
+          badgeTone: 'violet',
+        },
+        {
+          id: 'wire-4',
+          sourceNodeId: 'node-am-1',
+          sourcePortId: 'audio-out',
+          targetNodeId: 'node-audio-flt-1',
+          targetPortId: 'audio-in',
+          badgeText: '48 kHz Audio',
+          badgeTone: 'indigo',
+        },
+        {
+          id: 'wire-5',
+          sourceNodeId: 'node-audio-flt-1',
+          sourcePortId: 'audio-out',
+          targetNodeId: 'node-audio-sink',
+          targetPortId: 'audio-in',
+          badgeText: 'Voice 300-3.4k',
+          badgeTone: 'emerald',
+        },
+        {
+          id: 'wire-6',
+          sourceNodeId: 'node-am-1',
+          sourcePortId: 'audio-out',
+          targetNodeId: 'node-fft-waterfall',
+          targetPortId: 'sig-in',
+          badgeText: 'Audio Tap',
+          badgeTone: 'indigo',
+        },
+      ],
+    };
+  }
+
+  // 'fft_monitor' minimal RF spectrum & IQ recording setup
+  return {
+    version: '1.2',
+    centerFreqHz: 433_920_000,
+    sampleRateHz: 2_400_000,
+    rfGainDb: 'auto',
+    bandwidthHz: 150_000,
+    centerOffsetHz: 0,
+    nodes: [
+      {
+        ...base.nodes[0],
+        params: { centerFreqHz: 433_920_000, sampleRateHz: 2_400_000, rfGainDb: 'auto' },
+      },
+      { ...base.nodes[1], x: 320, y: 180 },
+      { ...base.nodes[6], x: 610, y: 120 },
+    ],
+    wires: [
+      {
+        id: 'wire-1',
+        sourceNodeId: 'node-rtl-source',
+        sourcePortId: 'iq-out',
+        targetNodeId: 'node-dc-agc',
+        targetPortId: 'iq-in',
+        badgeText: '2.4 MSPS IQ',
+        badgeTone: 'cyan',
+      },
+      {
+        id: 'wire-2',
+        sourceNodeId: 'node-dc-agc',
+        sourcePortId: 'iq-out',
+        targetNodeId: 'node-fft-waterfall',
+        targetPortId: 'sig-in',
+        badgeText: 'IQ Spectrum',
+        badgeTone: 'emerald',
+      },
+    ],
+  };
+}
+
