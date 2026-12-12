@@ -110,6 +110,22 @@ input[type='range'].dsp-slider-indigo::-moz-range-thumb {
   cursor: pointer;
 }
 
+input[type='range'].dsp-slider-overlay {
+  height: 20px;
+  margin: 0;
+  background: transparent;
+}
+
+input[type='range'].dsp-slider-overlay::-webkit-slider-runnable-track {
+  height: 5px;
+  background: transparent;
+}
+
+input[type='range'].dsp-slider-overlay::-moz-range-track {
+  height: 5px;
+  background: transparent;
+}
+
 /* Custom subtle scrollbars for drawers and tables */
 .dsp-scroll::-webkit-scrollbar {
   width: 5px;

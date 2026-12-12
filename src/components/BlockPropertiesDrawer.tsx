@@ -90,7 +90,7 @@ function ParamSlider({
           value={clamped}
           onChange={(e) => onChange(Number(e.target.value))}
           style={{ background: 'transparent' }}
-          className="absolute inset-0 w-full h-full dsp-slider-indigo bg-transparent!"
+          className="absolute inset-0 w-full h-full dsp-slider-indigo dsp-slider-overlay bg-transparent!"
           aria-label={label}
         />
       </div>
@@ -190,7 +190,8 @@ export const BlockPropertiesDrawer: React.FC<BlockPropertiesDrawerProps> = ({
       drv?.kind === 'freq_xlating_fir' ||
       drv?.kind === 'squelch' ||
       drv?.kind === 'ddc_mixer' ||
-      drv?.kind === 'cic_filter'
+      drv?.kind === 'cic_filter' ||
+      drv?.kind === 'pfb_channelizer'
     ) {
       detectedFftMode = 'channel_iq';
     }

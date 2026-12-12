@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Activity,
+  ArrowDownUp,
   AudioWaveform,
   Ban,
   Binary,
@@ -130,7 +131,7 @@ export function renderDspNodeIcon(
     case 'freq_xlating_fir':
       return <Filter {...props} />;
     case 'ddc_mixer':
-      return <ArrowDownUpLike size={size} color={color} />;
+      return <ArrowDownUp {...props} />;
     case 'duc_upconverter':
       return <TrendingUp {...props} />;
     case 'nco_oscillator':
@@ -226,8 +227,4 @@ export function renderDspNodeIcon(
     default:
       return <MapPin {...props} />;
   }
-}
-
-function ArrowDownUpLike({ size, color }: { size: number; color: string }) {
-  return <Activity size={size} strokeWidth={2} color={color} />;
 }

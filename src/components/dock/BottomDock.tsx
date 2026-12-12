@@ -675,7 +675,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                         max={85}
                         value={smoothingPct}
                         onChange={(e) => onChangeFftSmoothing(Number(e.target.value) / 100)}
-                        className="absolute inset-0 w-full h-full dsp-slider-indigo opacity-100 bg-transparent!"
+                        className="absolute inset-0 w-full h-full dsp-slider-indigo dsp-slider-overlay opacity-100 bg-transparent!"
                         style={{ background: 'transparent' }}
                         aria-label="FFT EMA Smoothing"
                       />
