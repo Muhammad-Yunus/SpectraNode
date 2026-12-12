@@ -1,5 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AudioWaveform, BarChart2, ListFilter, Maximize2, RefreshCw, Usb, X } from 'lucide-react';
+import {
+  AudioWaveform,
+  BarChart2,
+  ChevronDown,
+  ChevronUp,
+  ListFilter,
+  Maximize2,
+  RefreshCw,
+  Usb,
+  X,
+} from 'lucide-react';
 import { SignalOverviewRow } from '../../types/dsp';
 
 interface BottomDockProps {
@@ -69,13 +79,49 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   const [showFftDbm, setShowFftDbm] = useState(true);
   const [spanMode, setSpanMode] = useState<'full' | '500k'>('full');
   const [dockVisible, setDockVisible] = useState(true);
+  const [dockHeight, setDockHeight] = useState(196);
   const [hoverInfo, setHoverInfo] = useState<{ freqMhz: string; dbm: string } | null>(null);
 
   const fftCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const waterfallCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const smoothedFftRef = useRef<Float32Array>(new Float32Array(2048).fill(-105));
+  const dragResizeRef = useRef<{ startY: number; startHeight: number } | null>(null);
 
   const activeSpanHz = spanMode === 'full' ? sampleRateHz : Math.min(sampleRateHz, 500000);
+  const isExpanded = dockHeight > 260;
+
+  useEffect(() => {
+    const handleWindowMouseMove = (e: MouseEvent) => {
+      if (!dragResizeRef.current) return;
+      const dy = dragResizeRef.current.startY - e.clientY;
+      const maxH = Math.max(280, Math.min(560, window.innerHeight - 160));
+      const nextH = Math.max(156, Math.min(maxH, dragResizeRef.current.startHeight + dy));
+      setDockHeight(Math.round(nextH));
+    };
+    const handleWindowMouseUp = () => {
+      if (dragResizeRef.current) {
+        dragResizeRef.current = null;
+        document.body.style.cursor = '';
+      }
+    };
+    window.addEventListener('mousemove', handleWindowMouseMove);
+    window.addEventListener('mouseup', handleWindowMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', handleWindowMouseMove);
+      window.removeEventListener('mouseup', handleWindowMouseUp);
+    };
+  }, []);
+
+  const handleStartSlideResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    dragResizeRef.current = { startY: e.clientY, startHeight: dockHeight };
+    document.body.style.cursor = 'ns-resize';
+  };
+
+  const handleToggleSlideUp = () => {
+    const targetExpanded = Math.max(320, Math.min(440, Math.round(window.innerHeight * 0.48)));
+    setDockHeight((h) => (h > 260 ? 196 : targetExpanded));
+  };
 
   useEffect(() => {
     if (!dockVisible) return;
@@ -272,7 +318,20 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   };
 
   return (
-    <section className="h-[192px] w-full bg-[#F1F5F9] border-t border-[#E2E8F0] px-3 py-2 grid grid-cols-12 gap-3 shrink-0 z-30">
+    <section
+      style={{ height: dockHeight }}
+      className="relative w-full bg-[#F1F5F9] border-t border-[#E2E8F0] px-3 pt-2.5 pb-2 grid grid-cols-12 gap-3 shrink-0 z-30 select-none"
+    >
+      {/* Top Vertical Slide-Up Drag Handle */}
+      <div
+        onMouseDown={handleStartSlideResize}
+        onDoubleClick={handleToggleSlideUp}
+        title="Drag up/down to resize FFT & Signal Overview panels (double-click to toggle expand)"
+        className="group absolute left-0 right-0 -top-[4px] h-[10px] flex items-center justify-center cursor-ns-resize z-40"
+      >
+        <div className="w-12 h-[4px] rounded-full bg-slate-300 group-hover:bg-indigo-500 transition-colors shadow-xs" />
+      </div>
+
       {/* Left Dock Card: FFT Spectrum & Live Waterfall */}
       <div className="col-span-6 bg-[#FFFFFF] rounded-[12px] border border-[#E2E8F0] shadow-[0_2px_10px_rgba(15,23,42,0.03)] px-3 py-2 flex flex-col min-h-0">
         <div className="flex items-center justify-between pb-1.5 shrink-0 gap-2">
@@ -287,7 +346,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               type="button"
               onClick={() => setSpanMode((m) => (m === 'full' ? '500k' : 'full'))}
               title="Toggle Full Sample Rate Span vs 500 kHz Zoom"
-              className="h-[22px] px-2 rounded-[6px] border bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A] text-[10.5px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap hover:bg-slate-100"
+              className="h-[22px] px-2 rounded-[6px] border bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A] text-[10.5px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap hover:bg-slate-100 cursor-pointer"
             >
               <Maximize2 size={10} />
               <span>
@@ -297,7 +356,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             <button
               type="button"
               onClick={() => setShowWaterfall((v) => !v)}
-              className={`h-[22px] px-2 rounded-[6px] border text-[10.5px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap ${
+              className={`h-[22px] px-2 rounded-[6px] border text-[10.5px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
                 showWaterfall
                   ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
                   : 'bg-white border-slate-200 text-slate-400'
@@ -309,7 +368,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             <button
               type="button"
               onClick={() => setShowFftDbm((v) => !v)}
-              className={`h-[22px] px-2 rounded-[6px] border text-[10.5px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap ${
+              className={`h-[22px] px-2 rounded-[6px] border text-[10.5px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
                 showFftDbm
                   ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A]'
                   : 'bg-white border-slate-200 text-slate-400'
@@ -320,9 +379,17 @@ export const BottomDock: React.FC<BottomDockProps> = ({
             </button>
             <button
               type="button"
+              onClick={handleToggleSlideUp}
+              title={isExpanded ? 'Slide Down Bottom Panels' : 'Slide Up to Expand Vertical View'}
+              className="p-0.5 rounded text-slate-400 hover:text-indigo-600 hover:bg-slate-100 cursor-pointer"
+            >
+              {isExpanded ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+            </button>
+            <button
+              type="button"
               onClick={() => setDockVisible(false)}
               title="Minimize Dock"
-              className="p-0.5 text-slate-400 hover:text-slate-700"
+              className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
             >
               <X size={13} />
             </button>
@@ -353,7 +420,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           )}
 
           {showFftDbm && (
-            <div className="relative flex-1 min-h-0 flex">
+            <div className="relative flex-[3] min-h-0 flex">
               <div className="w-[38px] flex flex-col justify-between py-0.5 pr-1 text-right text-[9px] font-mono-tabular text-slate-400 shrink-0 select-none">
                 <span>-20</span>
                 <span>-60</span>
@@ -362,8 +429,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               <div className="relative flex-1 flex flex-col min-h-0">
                 <canvas
                   ref={fftCanvasRef}
-                  width={620}
-                  height={66}
+                  width={640}
+                  height={160}
                   onMouseMove={handleSpectrumHover}
                   onMouseLeave={() => setHoverInfo(null)}
                   onClick={handleSpectrumClick}
@@ -380,12 +447,12 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           )}
 
           {showWaterfall && (
-            <div className="flex h-[44px] shrink-0">
+            <div className="flex flex-[2] min-h-[44px]">
               <div className="w-[38px] shrink-0" />
               <canvas
                 ref={waterfallCanvasRef}
-                width={620}
-                height={44}
+                width={640}
+                height={120}
                 className="flex-1 h-full rounded-[4px] block"
               />
             </div>
@@ -407,15 +474,23 @@ export const BottomDock: React.FC<BottomDockProps> = ({
               type="button"
               onClick={onRefreshOverview}
               title="Refresh Live Metrics"
-              className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+              className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
             >
               <RefreshCw size={12} />
             </button>
             <button
               type="button"
+              onClick={handleToggleSlideUp}
+              title={isExpanded ? 'Slide Down Bottom Panels' : 'Slide Up to Expand Vertical View'}
+              className="p-0.5 rounded text-slate-400 hover:text-indigo-600 hover:bg-slate-100 cursor-pointer"
+            >
+              {isExpanded ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+            </button>
+            <button
+              type="button"
               onClick={() => setDockVisible(false)}
               title="Minimize Dock"
-              className="p-0.5 text-slate-400 hover:text-slate-700"
+              className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
             >
               <X size={13} />
             </button>

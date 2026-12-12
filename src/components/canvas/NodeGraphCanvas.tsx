@@ -25,7 +25,6 @@ interface NodeGraphCanvasProps {
   wires: DspWire[];
   zoom: number;
   pan: { x: number; y: number };
-  showGrid: boolean;
   selectedNodeId: string | null;
   searchQuery: string;
   centerFreqHz: number;
@@ -112,7 +111,6 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
   wires,
   zoom,
   pan,
-  showGrid,
   selectedNodeId,
   searchQuery,
   centerFreqHz,
@@ -403,9 +401,7 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
       onMouseUp={handleMouseUp}
       onMouseLeave={handleMouseUp}
       onWheel={handleWheel}
-      className={`relative flex-1 w-full h-full overflow-hidden select-none ${
-        showGrid ? 'canvas-dot-grid' : 'bg-[#F1F5F9]'
-      }`}
+      className="relative flex-1 w-full h-full overflow-hidden select-none canvas-dot-grid"
       style={{
         backgroundPosition: `${pan.x}px ${pan.y}px`,
         backgroundSize: `${20 * zoom}px ${20 * zoom}px`,

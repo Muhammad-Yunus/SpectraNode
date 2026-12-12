@@ -66,7 +66,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onChangeWaterfallPalette,
 }) => {
   return (
-    <div className="relative flex h-full shrink-0 z-30">
+    <div className="relative flex h-full shrink-0 z-40">
       <aside className="w-[64px] h-full bg-[#FFFFFF] border-r border-[#E2E8F0] py-3 flex flex-col items-center gap-3.5 shrink-0">
         {RAIL_ITEMS.map((item) => {
           const isActive = activeTab === item.id;
@@ -91,7 +91,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
       </aside>
 
       {activeTab && (
-        <div className="absolute left-[72px] top-3 w-[288px] max-h-[calc(100%-24px)] overflow-y-auto dsp-scroll rounded-[14px] bg-white/95 backdrop-blur-md border border-[#E2E8F0] shadow-[0_12px_32px_rgba(15,23,42,0.12)] p-3.5 z-40">
+        <div className="absolute left-[72px] top-3 w-[288px] max-h-[calc(100%-24px)] overflow-y-auto dsp-scroll rounded-[14px] bg-white/95 backdrop-blur-md border border-[#E2E8F0] shadow-[0_12px_32px_rgba(15,23,42,0.12)] p-3.5 z-50">
           <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-slate-100">
             <h3 className="text-[13px] font-bold text-[#0F172A] capitalize">
               {RAIL_ITEMS.find((r) => r.id === activeTab)?.label}

@@ -67,7 +67,6 @@ export default function App() {
     return 1;
   });
   const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [showGrid, setShowGrid] = useState(true);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [activeRailTab, setActiveRailTab] = useState<RailTab>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -719,19 +718,6 @@ export default function App() {
     }));
   }, []);
 
-  const handleAutoLayout = () => {
-    const def = cloneDefaultGraph();
-    setGraph((prev) => ({
-      ...prev,
-      nodes: prev.nodes.map((n) => {
-        const match = def.nodes.find((dn) => dn.id === n.id);
-        return match ? { ...n, x: match.x, y: match.y } : n;
-      }),
-    }));
-    setPan({ x: 0, y: 0 });
-    setZoom(1);
-  };
-
   // JSON Graph Save / Load
   const handleSaveGraph = () => {
     const json = JSON.stringify(graph, null, 2);
@@ -906,12 +892,7 @@ export default function App() {
         centerFreqHz={graph.centerFreqHz}
         centerOffsetHz={graph.centerOffsetHz}
         bandwidthHz={graph.bandwidthHz}
-        showGrid={showGrid}
         onChangeFreqHz={handleChangeFreqHz}
-        onZoomIn={() => setZoom((z) => Math.min(1.5, Number((z + 0.1).toFixed(2))))}
-        onZoomOut={() => setZoom((z) => Math.max(0.5, Number((z - 0.1).toFixed(2))))}
-        onAutoLayout={handleAutoLayout}
-        onToggleGrid={() => setShowGrid((g) => !g)}
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -940,7 +921,6 @@ export default function App() {
           wires={graph.wires}
           zoom={zoom}
           pan={pan}
-          showGrid={showGrid}
           selectedNodeId={selectedNodeId}
           searchQuery={searchQuery}
           centerFreqHz={graph.centerFreqHz}

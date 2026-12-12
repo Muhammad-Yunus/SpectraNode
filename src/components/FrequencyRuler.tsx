@@ -1,16 +1,11 @@
 import React, { useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, LayoutGrid, SlidersHorizontal, ZoomIn, ZoomOut } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 
 interface FrequencyRulerProps {
   centerFreqHz: number;
   centerOffsetHz: number;
   bandwidthHz: number;
-  showGrid: boolean;
   onChangeFreqHz: (hz: number) => void;
-  onZoomIn: () => void;
-  onZoomOut: () => void;
-  onAutoLayout: () => void;
-  onToggleGrid: () => void;
 }
 
 const MIN_RTL_FREQ_HZ = 24_000_000;
@@ -24,12 +19,7 @@ export const FrequencyRuler: React.FC<FrequencyRulerProps> = ({
   centerFreqHz,
   centerOffsetHz,
   bandwidthHz,
-  showGrid,
   onChangeFreqHz,
-  onZoomIn,
-  onZoomOut,
-  onAutoLayout,
-  onToggleGrid,
 }) => {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [dragState, setDragState] = useState<{
@@ -222,46 +212,6 @@ export const FrequencyRuler: React.FC<FrequencyRulerProps> = ({
       >
         <ChevronRight size={14} />
       </button>
-
-      {/* Right Canvas Toolbar Icons */}
-      <div className="flex items-center gap-1 shrink-0 pl-1 border-l border-slate-200">
-        <button
-          type="button"
-          onClick={onZoomIn}
-          title="Zoom In Canvas"
-          className="w-[28px] h-[28px] rounded-[7px] border border-[#E2E8F0] bg-[#FFFFFF] hover:bg-slate-50 flex items-center justify-center text-slate-600 transition-colors"
-        >
-          <ZoomIn size={14} />
-        </button>
-        <button
-          type="button"
-          onClick={onZoomOut}
-          title="Zoom Out Canvas"
-          className="w-[28px] h-[28px] rounded-[7px] border border-[#E2E8F0] bg-[#FFFFFF] hover:bg-slate-50 flex items-center justify-center text-slate-600 transition-colors"
-        >
-          <ZoomOut size={14} />
-        </button>
-        <button
-          type="button"
-          onClick={onAutoLayout}
-          title="Auto-Layout Default Graph"
-          className="w-[28px] h-[28px] rounded-[7px] border border-[#E2E8F0] bg-[#FFFFFF] hover:bg-slate-50 flex items-center justify-center text-slate-600 transition-colors"
-        >
-          <SlidersHorizontal size={14} />
-        </button>
-        <button
-          type="button"
-          onClick={onToggleGrid}
-          title="Toggle Dot Grid"
-          className={`w-[28px] h-[28px] rounded-[7px] border flex items-center justify-center transition-colors ${
-            showGrid
-              ? 'border-[#C7D2FE] bg-[#EEF2FF] text-[#4F46E5]'
-              : 'border-[#E2E8F0] bg-[#FFFFFF] text-slate-600 hover:bg-slate-50'
-          }`}
-        >
-          <LayoutGrid size={14} />
-        </button>
-      </div>
     </div>
   );
 };
