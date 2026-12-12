@@ -43,6 +43,66 @@ export function mapSpectrumColor(
   return [Math.round(194 + k * 58), Math.round(220 + k * 25), Math.round(57 - k * 35)];
 }
 
+// Precomputed zero-allocation color LUTs for high-FPS 3D rendering
+const SKIRT_LUTS: Record<'viridis' | 'plasma', string[]> = {
+  viridis: [],
+  plasma: [],
+};
+
+const BAND_COLORS: Record<'viridis' | 'plasma', string[][]> = {
+  viridis: [],
+  plasma: [],
+};
+
+const BASE_RIDGE_COLORS: Record<'viridis' | 'plasma', string[]> = {
+  viridis: [],
+  plasma: [],
+};
+
+function initColorLuts() {
+  for (const pal of ['viridis', 'plasma'] as const) {
+    for (let i = 0; i < 32; i++) {
+      const [r, g, b] = mapSpectrumColor((i / 31) * 0.85, pal);
+      const tint = 0.16;
+      SKIRT_LUTS[pal].push(
+        `rgb(${Math.round(11 + r * tint)},${Math.round(18 + g * tint)},${Math.round(34 + b * tint)})`
+      );
+    }
+
+    // 4 recency tiers (0 = oldest back, 3 = newest historical)
+    for (let tier = 0; tier < 4; tier++) {
+      const recency = tier / 3;
+      const dim = 0.45 + 0.52 * recency;
+      const [br, bg, bb] = mapSpectrumColor(0.14, pal);
+      BASE_RIDGE_COLORS[pal].push(
+        `rgb(${Math.round(br * dim)},${Math.round(bg * dim)},${Math.round(bb * dim)})`
+      );
+      // 3 hot energy threshold bands: mid (0.42), high (0.68), peak (0.92)
+      BAND_COLORS[pal].push(
+        [0.42, 0.68, 0.92].map((lvl) => {
+          const [r, g, b] = mapSpectrumColor(lvl, pal);
+          return `rgb(${Math.round(r * dim)},${Math.round(g * dim)},${Math.round(b * dim)})`;
+        })
+      );
+    }
+  }
+}
+
+initColorLuts();
+
+// Reusable module-level scratch arrays (avoid GC pressure during 3D drag/streaming)
+let scratchLiveNorm = new Float32Array(128);
+let scratchXs = new Float32Array(128);
+let scratchYs = new Float32Array(128);
+
+function ensureScratchCapacity(cols: number) {
+  if (scratchLiveNorm.length < cols) {
+    scratchLiveNorm = new Float32Array(cols);
+    scratchXs = new Float32Array(cols);
+    scratchYs = new Float32Array(cols);
+  }
+}
+
 export class SpectrumHistoryRing {
   readonly maxSlices: number;
   readonly cols: number;
@@ -50,7 +110,7 @@ export class SpectrumHistoryRing {
   private count = 0;
   private head = 0;
 
-  constructor(maxSlices = 40, cols = 128) {
+  constructor(maxSlices = 28, cols = 72) {
     this.maxSlices = maxSlices;
     this.cols = cols;
     this.slices = Array.from({ length: maxSlices }, () => new Float32Array(cols));
@@ -77,6 +137,7 @@ export class SpectrumHistoryRing {
   ): void {
     const target = this.slices[this.head];
     const spanBins = Math.max(1, endBin - startBin);
+    const invSpan = 1 / dbSpan;
     for (let c = 0; c < this.cols; c++) {
       const b0 = startBin + Math.floor((c / this.cols) * spanBins);
       const b1 = Math.min(
@@ -88,7 +149,8 @@ export class SpectrumHistoryRing {
         const v = bins[b];
         if (v > maxDb) maxDb = v;
       }
-      target[c] = Math.max(0, Math.min(1, (maxDb - dbMin) / dbSpan));
+      const norm = (maxDb - dbMin) * invSpan;
+      target[c] = norm < 0 ? 0 : norm > 1 ? 1 : norm;
     }
     this.head = (this.head + 1) % this.maxSlices;
     if (this.count < this.maxSlices) {
@@ -146,10 +208,7 @@ export function renderBlended3dSpectrum(
     xLabels,
   } = opts;
 
-  const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
-  bgGrad.addColorStop(0, '#091122');
-  bgGrad.addColorStop(1, '#0F172A');
-  ctx.fillStyle = bgGrad;
+  ctx.fillStyle = '#0B1222';
   ctx.fillRect(0, 0, w, h);
 
   const cosY = Math.cos(camera.yaw);
@@ -164,46 +223,46 @@ export function renderBlended3dSpectrum(
   const camDist = 4.1;
   const scale = Math.min(w * (compact ? 0.30 : 0.29), h * (compact ? 0.37 : 0.36)) * camera.zoom;
   const originY = h * (compact ? 0.44 : 0.42);
+  const halfW = w * 0.5;
 
-  // Right-handed elevated orbit camera:
-  // yaw > 0 places camera toward +X (top-right corner looking down-left across live front into history)
-  // pitch > 0 elevates camera above the ground plane looking downward
-  const project = (x: number, y: number, z: number): { sx: number; sy: number; depth: number } => {
+  const projectX = (x: number, y: number, z: number): number => {
     const x1 = x * cosY - z * sinY;
+    const zAway = -x * sinY - z * cosY;
+    const z2 = zAway * cosP - y * sinP;
+    const persp = camDist / Math.max(0.7, camDist + z2);
+    return halfW + x1 * scale * persp;
+  };
+
+  const projectY = (x: number, y: number, z: number): number => {
     const zAway = -x * sinY - z * cosY;
     const y2 = y * cosP + zAway * sinP;
     const z2 = zAway * cosP - y * sinP;
     const persp = camDist / Math.max(0.7, camDist + z2);
-    return {
-      sx: w * 0.5 + x1 * scale * persp,
-      sy: originY - y2 * scale * persp,
-      depth: z2,
-    };
+    return originY - y2 * scale * persp;
   };
 
-  // Base 3D floor grid (Frequency x Time)
+  const projectDepth = (x: number, y: number, z: number): number => {
+    const zAway = -x * sinY - z * cosY;
+    return zAway * cosP - y * sinP;
+  };
+
+  // Batched 3D floor grid (1 beginPath + 1 stroke)
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
   ctx.lineWidth = 1;
+  ctx.beginPath();
   const gridCols = compact ? 4 : 6;
   for (let gx = 0; gx <= gridCols; gx++) {
     const x = -halfX + (gx / gridCols) * (halfX * 2);
-    const p0 = project(x, floorY, -halfZ);
-    const p1 = project(x, floorY, halfZ);
-    ctx.beginPath();
-    ctx.moveTo(p0.sx, p0.sy);
-    ctx.lineTo(p1.sx, p1.sy);
-    ctx.stroke();
+    ctx.moveTo(projectX(x, floorY, -halfZ), projectY(x, floorY, -halfZ));
+    ctx.lineTo(projectX(x, floorY, halfZ), projectY(x, floorY, halfZ));
   }
   const gridRows = compact ? 4 : 6;
   for (let gz = 0; gz <= gridRows; gz++) {
     const z = -halfZ + (gz / gridRows) * (halfZ * 2);
-    const p0 = project(-halfX, floorY, z);
-    const p1 = project(halfX, floorY, z);
-    ctx.beginPath();
-    ctx.moveTo(p0.sx, p0.sy);
-    ctx.lineTo(p1.sx, p1.sy);
-    ctx.stroke();
+    ctx.moveTo(projectX(-halfX, floorY, z), projectY(-halfX, floorY, z));
+    ctx.lineTo(projectX(halfX, floorY, z), projectY(halfX, floorY, z));
   }
+  ctx.stroke();
 
   // Passband highlight corridor along 3D floor
   if (
@@ -212,45 +271,50 @@ export function renderBlended3dSpectrum(
     passbandWidthRatio !== undefined &&
     passbandWidthRatio > 0
   ) {
-    const x0 = Math.max(-halfX, Math.min(halfX, (passbandCenterRatio - passbandWidthRatio * 0.5 - 0.5) * (halfX * 2)));
-    const x1 = Math.max(-halfX, Math.min(halfX, (passbandCenterRatio + passbandWidthRatio * 0.5 - 0.5) * (halfX * 2)));
+    const x0 = Math.max(
+      -halfX,
+      Math.min(halfX, (passbandCenterRatio - passbandWidthRatio * 0.5 - 0.5) * (halfX * 2))
+    );
+    const x1 = Math.max(
+      -halfX,
+      Math.min(halfX, (passbandCenterRatio + passbandWidthRatio * 0.5 - 0.5) * (halfX * 2))
+    );
     if (x1 > x0) {
-      const a = project(x0, floorY, -halfZ);
-      const b = project(x1, floorY, -halfZ);
-      const c = project(x1, floorY, halfZ);
-      const d = project(x0, floorY, halfZ);
       ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
       ctx.beginPath();
-      ctx.moveTo(a.sx, a.sy);
-      ctx.lineTo(b.sx, b.sy);
-      ctx.lineTo(c.sx, c.sy);
-      ctx.lineTo(d.sx, d.sy);
+      ctx.moveTo(projectX(x0, floorY, -halfZ), projectY(x0, floorY, -halfZ));
+      ctx.lineTo(projectX(x1, floorY, -halfZ), projectY(x1, floorY, -halfZ));
+      ctx.lineTo(projectX(x1, floorY, halfZ), projectY(x1, floorY, halfZ));
+      ctx.lineTo(projectX(x0, floorY, halfZ), projectY(x0, floorY, halfZ));
       ctx.closePath();
       ctx.fill();
     }
   }
 
-  // Vertical dB reference posts at left back/front corners
   if (!compact) {
-    const postLeftBack0 = project(-halfX, floorY, -halfZ);
-    const postLeftBack1 = project(-halfX, floorY + heightGain, -halfZ);
+    const p0x = projectX(-halfX, floorY, -halfZ);
+    const p0y = projectY(-halfX, floorY, -halfZ);
+    const p1x = projectX(-halfX, floorY + heightGain, -halfZ);
+    const p1y = projectY(-halfX, floorY + heightGain, -halfZ);
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
     ctx.beginPath();
-    ctx.moveTo(postLeftBack0.sx, postLeftBack0.sy);
-    ctx.lineTo(postLeftBack1.sx, postLeftBack1.sy);
+    ctx.moveTo(p0x, p0y);
+    ctx.lineTo(p1x, p1y);
     ctx.stroke();
 
     ctx.fillStyle = 'rgba(148, 163, 184, 0.72)';
     ctx.font = '500 9px "JetBrains Mono", monospace';
     ctx.textAlign = 'right';
-    ctx.fillText(`${Math.round(dbMin + dbSpan)} dB`, postLeftBack1.sx - 4, postLeftBack1.sy + 3);
-    ctx.fillText(`${Math.round(dbMin)} dB`, postLeftBack0.sx - 4, postLeftBack0.sy + 3);
+    ctx.fillText(`${Math.round(dbMin + dbSpan)} dB`, p1x - 4, p1y + 3);
+    ctx.fillText(`${Math.round(dbMin)} dB`, p0x - 4, p0y + 3);
   }
 
   if (!liveActive && history.getLength() === 0) {
     if (standbyText) {
       ctx.fillStyle = 'rgba(148, 163, 184, 0.78)';
-      ctx.font = compact ? '500 9px "JetBrains Mono", monospace' : '500 11px "JetBrains Mono", monospace';
+      ctx.font = compact
+        ? '500 9px "JetBrains Mono", monospace'
+        : '500 11px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
       ctx.fillText(standbyText, w * 0.5, h * 0.5 + 3);
     }
@@ -258,8 +322,13 @@ export function renderBlended3dSpectrum(
   }
 
   const cols = history.cols;
+  ensureScratchCapacity(cols);
+  const liveNorm = scratchLiveNorm;
+  const xsTop = scratchXs;
+  const ysTop = scratchYs;
+
   const spanBins = Math.max(1, endBin - startBin);
-  const liveNorm = new Float32Array(cols);
+  const invDbSpan = 1 / dbSpan;
   for (let c = 0; c < cols; c++) {
     const b0 = startBin + Math.floor((c / cols) * spanBins);
     const b1 = Math.min(
@@ -271,125 +340,139 @@ export function renderBlended3dSpectrum(
       const v = liveBins[b];
       if (v > maxDb) maxDb = v;
     }
-    liveNorm[c] = Math.max(0, Math.min(1, (maxDb - dbMin) / dbSpan));
+    const norm = (maxDb - dbMin) * invDbSpan;
+    liveNorm[c] = norm < 0 ? 0 : norm > 1 ? 1 : norm;
   }
 
   const histLen = history.getLength();
   const totalSlices = histLen + 1;
 
   // Painter's depth sorting along Z so rotating 360 deg never breaks occlusion
-  const backDepth = project(0, floorY, -halfZ).depth;
-  const frontDepth = project(0, floorY, halfZ).depth;
+  const backDepth = projectDepth(0, floorY, -halfZ);
+  const frontDepth = projectDepth(0, floorY, halfZ);
   const drawFrontFirst = frontDepth > backDepth;
 
-  const xsTop = new Float32Array(cols);
-  const ysTop = new Float32Array(cols);
+  const skirtPalette = SKIRT_LUTS[palette];
+  const baseRidgePalette = BASE_RIDGE_COLORS[palette];
+  const hotBands = BAND_COLORS[palette];
+  const invColsMinus1 = 1 / Math.max(1, cols - 1);
+  const spanX = halfX * 2;
+  const spanZ = halfZ * 2;
 
-  const sliceStride = compact && totalSlices > 22 ? 2 : 1;
-  const indices: number[] = [];
-  if (drawFrontFirst) {
-    for (let s = totalSlices - 1; s >= 0; s -= sliceStride) indices.push(s);
-    if (indices[indices.length - 1] !== 0) indices.push(0);
-  } else {
-    for (let s = 0; s < totalSlices; s += sliceStride) {
-      if (s !== totalSlices - 1) indices.push(s);
-    }
-    indices.push(totalSlices - 1);
-  }
-
-  for (const sIdx of indices) {
+  const drawSlice = (sIdx: number) => {
     const isLiveFront = sIdx === totalSlices - 1;
     const slice = isLiveFront ? liveNorm : history.getOrderedSlice(sIdx);
     const tRecency = totalSlices <= 1 ? 1 : sIdx / (totalSlices - 1);
-    const zPos = -halfZ + tRecency * (halfZ * 2);
+    const zPos = -halfZ + tRecency * spanZ;
 
     let peakVal = 0;
     for (let c = 0; c < cols; c++) {
       const val = slice[c];
       if (val > peakVal) peakVal = val;
-      const xWorld = -halfX + (c / (cols - 1)) * (halfX * 2);
+      const xWorld = -halfX + c * invColsMinus1 * spanX;
       const yWorld = floorY + val * heightGain;
-      const pt = project(xWorld, yWorld, zPos);
-      xsTop[c] = pt.sx;
-      ysTop[c] = pt.sy;
+      const x1 = xWorld * cosY - zPos * sinY;
+      const zAway = -xWorld * sinY - zPos * cosY;
+      const y2 = yWorld * cosP + zAway * sinP;
+      const z2 = zAway * cosP - yWorld * sinP;
+      const persp = camDist / Math.max(0.7, camDist + z2);
+      xsTop[c] = halfW + x1 * scale * persp;
+      ysTop[c] = originY - y2 * scale * persp;
     }
 
-    const baseL = project(-halfX, floorY, zPos);
-    const baseR = project(halfX, floorY, zPos);
+    const baseLx = projectX(-halfX, floorY, zPos);
+    const baseLy = projectY(-halfX, floorY, zPos);
+    const baseRx = projectX(halfX, floorY, zPos);
+    const baseRy = projectY(halfX, floorY, zPos);
 
-    // Occluding dark skirt fill blended with subtle peak heat
+    // 1. Opaque occluding skirt polygon (zero alpha overdraw, instant fill)
     ctx.beginPath();
-    ctx.moveTo(baseL.sx, baseL.sy);
+    ctx.moveTo(baseLx, baseLy);
     for (let c = 0; c < cols; c++) {
       ctx.lineTo(xsTop[c], ysTop[c]);
     }
-    ctx.lineTo(baseR.sx, baseR.sy);
+    ctx.lineTo(baseRx, baseRy);
     ctx.closePath();
 
     if (isLiveFront) {
-      let minTopY = baseL.sy;
-      for (let c = 0; c < cols; c++) {
-        if (ysTop[c] < minTopY) minTopY = ysTop[c];
-      }
-      const gradTop = Math.min(minTopY, baseL.sy - scale * 0.45);
-      const fillGrad = ctx.createLinearGradient(0, gradTop, 0, Math.max(baseL.sy, baseR.sy));
-      fillGrad.addColorStop(0, palette === 'plasma' ? 'rgba(244, 114, 182, 0.44)' : 'rgba(56, 189, 248, 0.44)');
-      fillGrad.addColorStop(1, 'rgba(11, 18, 34, 0.88)');
-      ctx.fillStyle = fillGrad;
+      ctx.fillStyle = palette === 'plasma' ? '#261438' : '#10243E';
     } else {
-      const [pr, pg, pb] = mapSpectrumColor(peakVal * 0.85, palette);
-      const tintAlpha = 0.08 + tRecency * 0.12;
-      ctx.fillStyle = `rgba(${Math.round(11 + pr * tintAlpha)}, ${Math.round(
-        18 + pg * tintAlpha
-      )}, ${Math.round(34 + pb * tintAlpha)}, ${0.84})`;
+      ctx.fillStyle = skirtPalette[Math.min(31, Math.floor(peakVal * 31))];
     }
     ctx.fill();
 
-    // Multi-stop horizontal colormap gradient along the 3D ridge line
-    const gStartX = xsTop[0];
-    const gEndX = xsTop[cols - 1];
-    ctx.beginPath();
-    for (let c = 0; c < cols; c++) {
-      if (c === 0) ctx.moveTo(xsTop[c], ysTop[c]);
-      else ctx.lineTo(xsTop[c], ysTop[c]);
-    }
-
-    if (Math.abs(gEndX - gStartX) > 4) {
-      const lineGrad = ctx.createLinearGradient(gStartX, 0, gEndX, 0);
-      const stops = 16;
-      const dim = isLiveFront ? 1.0 : 0.42 + 0.54 * tRecency;
-      for (let st = 0; st <= stops; st++) {
-        const ratio = st / stops;
-        const binCenter = Math.min(cols - 1, Math.round(ratio * (cols - 1)));
-        const winStart = Math.max(0, binCenter - 2);
-        const winEnd = Math.min(cols - 1, binCenter + 2);
-        let localPeak = slice[binCenter];
-        for (let b = winStart; b <= winEnd; b++) {
-          if (slice[b] > localPeak) localPeak = slice[b];
-        }
-        const [r, g, b] = mapSpectrumColor(localPeak, palette);
-        lineGrad.addColorStop(
-          ratio,
-          `rgba(${Math.round(r * dim)}, ${Math.round(g * dim)}, ${Math.round(b * dim)}, ${
-            isLiveFront ? 1 : 0.65 + tRecency * 0.35
-          })`
-        );
+    // 2. Ridge line
+    if (isLiveFront) {
+      const gStartX = xsTop[0];
+      const gEndX = xsTop[cols - 1];
+      ctx.beginPath();
+      ctx.moveTo(xsTop[0], ysTop[0]);
+      for (let c = 1; c < cols; c++) {
+        ctx.lineTo(xsTop[c], ysTop[c]);
       }
-      ctx.strokeStyle = isLiveFront && palette === 'viridis' ? lineGrad : lineGrad;
-    } else {
-      ctx.strokeStyle = accentHex;
+      if (!compact && Math.abs(gEndX - gStartX) > 6) {
+        const lineGrad = ctx.createLinearGradient(gStartX, 0, gEndX, 0);
+        const stops = 6;
+        for (let st = 0; st <= stops; st++) {
+          const ratio = st / stops;
+          const idx = Math.min(cols - 1, Math.round(ratio * (cols - 1)));
+          const [r, g, b] = mapSpectrumColor(slice[idx], palette);
+          lineGrad.addColorStop(ratio, `rgb(${r},${g},${b})`);
+        }
+        ctx.strokeStyle = lineGrad;
+      } else {
+        ctx.strokeStyle = accentHex;
+      }
+      ctx.lineWidth = compact ? 1.5 : 2.2;
+      ctx.stroke();
+      return;
     }
 
-    ctx.lineWidth = isLiveFront ? (compact ? 1.45 : 2.1) : compact ? 0.85 : 1.1;
+    // Historical slice: single base ridge stroke + up to 3 thresholded peak band overlays (zero gradient cost)
+    const tier = Math.min(3, Math.floor(tRecency * 3.99));
+    ctx.beginPath();
+    ctx.moveTo(xsTop[0], ysTop[0]);
+    for (let c = 1; c < cols; c++) {
+      ctx.lineTo(xsTop[c], ysTop[c]);
+    }
+    ctx.strokeStyle = baseRidgePalette[tier];
+    ctx.lineWidth = compact ? 0.85 : 1.05;
     ctx.stroke();
 
-    // Subtle crisp accent crest glow on the live front spectrum
-    if (isLiveFront && !compact) {
-      ctx.strokeStyle = accentHex;
-      ctx.globalAlpha = 0.32;
-      ctx.lineWidth = 3.2;
-      ctx.stroke();
-      ctx.globalAlpha = 1;
+    if (peakVal > 0.28) {
+      const bandSet = hotBands[tier];
+      const thresholds = [0.28, 0.52, 0.76];
+      ctx.lineWidth = compact ? 0.95 : 1.25;
+      for (let bIdx = 0; bIdx < 3; bIdx++) {
+        const th = thresholds[bIdx];
+        if (peakVal <= th) break;
+        ctx.beginPath();
+        let activeSeg = false;
+        for (let c = 1; c < cols; c++) {
+          const v = slice[c] > slice[c - 1] ? slice[c] : slice[c - 1];
+          if (v > th) {
+            if (!activeSeg) {
+              ctx.moveTo(xsTop[c - 1], ysTop[c - 1]);
+              activeSeg = true;
+            }
+            ctx.lineTo(xsTop[c], ysTop[c]);
+          } else {
+            activeSeg = false;
+          }
+        }
+        ctx.strokeStyle = bandSet[bIdx];
+        ctx.stroke();
+      }
+    }
+  };
+
+  if (drawFrontFirst) {
+    for (let s = totalSlices - 1; s >= 0; s--) {
+      drawSlice(s);
+    }
+  } else {
+    for (let s = 0; s < totalSlices; s++) {
+      drawSlice(s);
     }
   }
 
@@ -401,10 +484,11 @@ export function renderBlended3dSpectrum(
     const labelCount = xLabels.length;
     for (let i = 0; i < labelCount; i++) {
       const frac = labelCount === 1 ? 0.5 : i / (labelCount - 1);
-      const xWorld = -halfX + frac * (halfX * 2);
-      const pt = project(xWorld, floorY - 0.04, halfZ + 0.14);
-      if (pt.sx > 18 && pt.sx < w - 18 && pt.sy > 10 && pt.sy < h - 4) {
-        ctx.fillText(xLabels[i], pt.sx, pt.sy + 4);
+      const xWorld = -halfX + frac * spanX;
+      const sx = projectX(xWorld, floorY - 0.04, halfZ + 0.14);
+      const sy = projectY(xWorld, floorY - 0.04, halfZ + 0.14);
+      if (sx > 18 && sx < w - 18 && sy > 10 && sy < h - 4) {
+        ctx.fillText(xLabels[i], sx, sy + 4);
       }
     }
   }

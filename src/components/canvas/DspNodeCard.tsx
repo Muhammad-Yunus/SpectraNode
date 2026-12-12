@@ -168,8 +168,10 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
   const trackerStateRef = useRef<GeoTrackerSnapshot>(trackerState);
   const nodeParamsRef = useRef<DspNodeParams>(node.params);
   const sweepAngleRef = useRef(0);
-  const history3dRef = useRef<SpectrumHistoryRing>(new SpectrumHistoryRing(28, 84));
+  const history3dRef = useRef<SpectrumHistoryRing>(new SpectrumHistoryRing(18, 48));
   const lastHistoryPushRef = useRef<number>(0);
+  const last3dDrawTimeRef = useRef<number>(0);
+  const needs3dRedrawRef = useRef<boolean>(true);
   const [camera3d, setCamera3d] = useState<Spectrum3dCamera>(DEFAULT_3D_CAMERA);
   const camera3dRef = useRef<Spectrum3dCamera>(DEFAULT_3D_CAMERA);
   const orbitDragRef = useRef<{
@@ -188,6 +190,7 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
 
   useEffect(() => {
     camera3dRef.current = camera3d;
+    needs3dRedrawRef.current = true;
   }, [camera3d]);
 
   useEffect(() => {
@@ -198,6 +201,7 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
       centerOffsetHz,
       waterfallPalette,
     };
+    needs3dRedrawRef.current = true;
   }, [centerFreqHz, sampleRateHz, bandwidthHz, centerOffsetHz, waterfallPalette]);
 
   useEffect(() => {
@@ -206,6 +210,7 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
 
   useEffect(() => {
     nodeParamsRef.current = node.params;
+    needs3dRedrawRef.current = true;
   }, [node.params]);
 
   useEffect(() => {
@@ -215,14 +220,18 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
       if (!drag) return;
       const dx = e.clientX - drag.startX;
       const dy = e.clientY - drag.startY;
-      setCamera3d((prev) => ({
-        ...prev,
+      camera3dRef.current = {
+        ...camera3dRef.current,
         yaw: drag.startYaw + dx * 0.011,
         pitch: Math.max(0.14, Math.min(1.22, drag.startPitch + dy * 0.009)),
-      }));
+      };
+      needs3dRedrawRef.current = true;
     };
     const handleWindowUp = () => {
-      orbitDragRef.current = null;
+      if (orbitDragRef.current) {
+        orbitDragRef.current = null;
+        setCamera3d({ ...camera3dRef.current });
+      }
     };
     window.addEventListener('mousemove', handleWindowMove);
     window.addEventListener('mouseup', handleWindowUp);
@@ -588,14 +597,20 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
                 : telemetryRef.current.fftDbm;
             const dbMin = fftSourceMode === 'audio' ? -95 : -100;
             const dbSpan = fftSourceMode === 'audio' ? 85 : 80;
+            const viewMode = nodeParamsRef.current.fftViewMode ?? '2d';
             const now = performance.now();
-            if (hardwareConnected && isPlaying && now - lastHistoryPushRef.current >= 48) {
+            const pushInterval = viewMode === '3d' ? 52 : 90;
+            if (hardwareConnected && isPlaying && now - lastHistoryPushRef.current >= pushInterval) {
               history3dRef.current.pushFromDbm(fft, 0, fft.length, dbMin, dbSpan);
               lastHistoryPushRef.current = now;
+              needs3dRedrawRef.current = true;
             }
-            const viewMode = nodeParamsRef.current.fftViewMode ?? '2d';
             const canvas3d = scope3dCanvasRef.current;
-            if (viewMode === '3d' && canvas3d) {
+            const due3d =
+              orbitDragRef.current !== null ||
+              needs3dRedrawRef.current ||
+              (hardwareConnected && isPlaying && now - last3dDrawTimeRef.current >= 42);
+            if (viewMode === '3d' && canvas3d && due3d) {
               const ctx3d = canvas3d.getContext('2d');
               if (ctx3d) {
                 const {
@@ -621,9 +636,8 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
                         (cf / 1e6).toFixed(1),
                         ((cf + sr / 2) / 1e6).toFixed(1),
                       ];
-                ctx3d.save();
-                ctx3d.setTransform(2, 0, 0, 2, 0, 0);
-                renderBlended3dSpectrum(ctx3d, 204, 102, history3dRef.current, {
+                ctx3d.setTransform(1, 0, 0, 1, 0, 0);
+                renderBlended3dSpectrum(ctx3d, 220, 110, history3dRef.current, {
                   palette: pal,
                   camera: camera3dRef.current,
                   liveBins: fft,
@@ -641,7 +655,8 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
                     fftSourceMode === 'rf_iq' ? bw / Math.max(1, sr) : undefined,
                   xLabels,
                 });
-                ctx3d.restore();
+                needs3dRedrawRef.current = false;
+                last3dDrawTimeRef.current = now;
               }
             }
           }
@@ -1143,16 +1158,16 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
                 <div className="relative">
                   <canvas
                     ref={scope3dCanvasRef}
-                    width={408}
-                    height={204}
+                    width={220}
+                    height={110}
                     onMouseDown={(e) => {
                       e.stopPropagation();
                       onSelect(node.id);
                       orbitDragRef.current = {
                         startX: e.clientX,
                         startY: e.clientY,
-                        startYaw: camera3d.yaw,
-                        startPitch: camera3d.pitch,
+                        startYaw: camera3dRef.current.yaw,
+                        startPitch: camera3dRef.current.pitch,
                       };
                     }}
                     onDoubleClick={(e) => {

@@ -73,14 +73,18 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [hoverInfo, setHoverInfo] = useState<{ freqMhz: string; dbm: string } | null>(null);
 
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const hudAngleRef = useRef<HTMLDivElement | null>(null);
   const fftCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const waterfallCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvas3dRef = useRef<HTMLCanvasElement | null>(null);
   const fftSizeRef = useRef<{ w: number; h: number; dpr: number }>({ w: 640, h: 120, dpr: 1 });
   const canvas3dSizeRef = useRef<{ w: number; h: number; dpr: number }>({ w: 640, h: 150, dpr: 1 });
   const smoothedFftRef = useRef<Float32Array>(new Float32Array(2048).fill(-105));
-  const history3dRef = useRef<SpectrumHistoryRing>(new SpectrumHistoryRing(42, 128));
+  const history3dRef = useRef<SpectrumHistoryRing>(new SpectrumHistoryRing(28, 72));
   const lastHistoryPushRef = useRef<number>(0);
+  const last3dDrawTimeRef = useRef<number>(0);
+  const needs3dRedrawRef = useRef<boolean>(true);
   const camera3dRef = useRef<Spectrum3dCamera>(camera3d);
   const orbitDragRef = useRef<{
     startX: number;
@@ -88,10 +92,13 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     startYaw: number;
     startPitch: number;
   } | null>(null);
-  const dragResizeRef = useRef<{ startY: number; startHeight: number } | null>(null);
+  const dragResizeRef = useRef<{ startY: number; startHeight: number; latestHeight: number } | null>(
+    null
+  );
 
   useEffect(() => {
     camera3dRef.current = camera3d;
+    needs3dRedrawRef.current = true;
   }, [camera3d]);
 
   const activeSpanHz = spanMode === 'full' ? sampleRateHz : Math.min(sampleRateHz, 500000);
@@ -99,7 +106,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 
   useEffect(() => {
     history3dRef.current.clear();
-  }, [spanMode, sampleRateHz]);
+    needs3dRedrawRef.current = true;
+  }, [spanMode, sampleRateHz, viewMode, waterfallPalette]);
 
   useEffect(() => {
     const closeSettings = () => setSettingsOpen(false);
@@ -117,27 +125,40 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           0.1,
           Math.min(1.32, orbitDragRef.current.startPitch + dy * 0.0065)
         );
-        setCamera3d((prev) => ({
-          ...prev,
+        camera3dRef.current = {
+          ...camera3dRef.current,
           yaw: nextYaw,
           pitch: nextPitch,
-        }));
+        };
+        needs3dRedrawRef.current = true;
+        if (hudAngleRef.current) {
+          hudAngleRef.current.textContent = `Az ${Math.round(
+            (nextYaw * 180) / Math.PI
+          )}° · El ${Math.round((nextPitch * 180) / Math.PI)}° · Drag to rotate`;
+        }
         return;
       }
       if (!dragResizeRef.current) return;
       const dy = dragResizeRef.current.startY - e.clientY;
       const maxH = Math.max(280, Math.min(560, window.innerHeight - 160));
-      const nextH = Math.max(156, Math.min(maxH, dragResizeRef.current.startHeight + dy));
-      setDockHeight(Math.round(nextH));
+      const nextH = Math.round(Math.max(156, Math.min(maxH, dragResizeRef.current.startHeight + dy)));
+      dragResizeRef.current.latestHeight = nextH;
+      if (sectionRef.current) {
+        sectionRef.current.style.height = `${nextH}px`;
+      }
+      needs3dRedrawRef.current = true;
     };
     const handleWindowMouseUp = () => {
       if (orbitDragRef.current) {
         orbitDragRef.current = null;
         document.body.style.cursor = '';
+        setCamera3d({ ...camera3dRef.current });
       }
       if (dragResizeRef.current) {
+        const finalH = dragResizeRef.current.latestHeight;
         dragResizeRef.current = null;
         document.body.style.cursor = '';
+        setDockHeight(finalH);
       }
     };
     window.addEventListener('mousemove', handleWindowMouseMove);
@@ -150,13 +171,15 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 
   const handleStartSlideResize = (e: React.MouseEvent) => {
     e.preventDefault();
-    dragResizeRef.current = { startY: e.clientY, startHeight: dockHeight };
+    const curH = sectionRef.current?.offsetHeight || dockHeight;
+    dragResizeRef.current = { startY: e.clientY, startHeight: curH, latestHeight: curH };
     document.body.style.cursor = 'ns-resize';
   };
 
   const handleToggleSlideUp = () => {
     const targetExpanded = Math.max(320, Math.min(440, Math.round(window.innerHeight * 0.48)));
     setDockHeight((h) => (h > 260 ? 196 : targetExpanded));
+    needs3dRedrawRef.current = true;
   };
 
   // Sync FFT & Waterfall canvas backing resolutions to exact layout pixel bounds (fixes stretch & blur)
@@ -217,9 +240,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       if (!c3d) return;
       const rect = c3d.getBoundingClientRect();
       if (rect.width < 10 || rect.height < 10) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const cssW = Math.round(rect.width);
       const cssH = Math.round(rect.height);
+      const dpr = cssW * cssH > 240000 ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
       const targetW = Math.round(cssW * dpr);
       const targetH = Math.round(cssH * dpr);
       if (c3d.width !== targetW || c3d.height !== targetH) {
@@ -227,6 +250,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         c3d.height = targetH;
       }
       canvas3dSizeRef.current = { w: cssW, h: cssH, dpr };
+      needs3dRedrawRef.current = true;
     };
 
     syncFftSize();
@@ -243,7 +267,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     if (canvas3dRef.current) ro.observe(canvas3dRef.current);
 
     return () => ro.disconnect();
-  }, [dockVisible, viewMode, showFftDbm, showWaterfall, dockHeight]);
+  }, [dockVisible, viewMode, showFftDbm, showWaterfall]);
 
   useEffect(() => {
     if (!dockVisible) return;
@@ -258,6 +282,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
       const raw = telemetryRef.current.fftDbm;
       const smooth = smoothedFftRef.current;
       const alpha = 1 - fftSmoothing;
+      const now = performance.now();
       if (!hardwareConnected) {
         smooth.fill(-105);
         history3dRef.current.clear();
@@ -267,55 +292,65 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           const prev = Number.isFinite(smooth[i]) ? smooth[i] : -105;
           smooth[i] = Number.isFinite(v) ? prev * fftSmoothing + v * alpha : prev;
         }
-        const now = performance.now();
-        if (now - lastHistoryPushRef.current >= 46) {
+        if (now - lastHistoryPushRef.current >= 48) {
           lastHistoryPushRef.current = now;
           history3dRef.current.pushFromDbm(smooth, startBin, endBin, -100, 80);
+          needs3dRedrawRef.current = true;
         }
       }
 
       const c3d = canvas3dRef.current;
       if (viewMode === '3d' && c3d) {
-        const rectW = Math.round(c3d.clientWidth);
-        const rectH = Math.round(c3d.clientHeight);
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        if (
-          rectW > 10 &&
-          rectH > 10 &&
-          (c3d.width !== Math.round(rectW * dpr) ||
-            c3d.height !== Math.round(rectH * dpr))
-        ) {
-          c3d.width = Math.round(rectW * dpr);
-          c3d.height = Math.round(rectH * dpr);
-          canvas3dSizeRef.current = { w: rectW, h: rectH, dpr };
-        }
-        const ctx3d = c3d.getContext('2d');
-        if (ctx3d) {
-          const { w, h, dpr: activeDpr } = canvas3dSizeRef.current;
-          ctx3d.setTransform(activeDpr, 0, 0, activeDpr, 0, 0);
-          const cMhz = centerFreqHz / 1e6;
-          const spMhz = activeSpanHz / 1e6;
-          const labels3d = [
-            `${(cMhz - spMhz * 0.45).toFixed(2)}`,
-            `${(cMhz - spMhz * 0.22).toFixed(2)}`,
-            `${cMhz.toFixed(2)} MHz`,
-            `${(cMhz + spMhz * 0.22).toFixed(2)}`,
-            `${(cMhz + spMhz * 0.45).toFixed(2)}`,
-          ];
-          renderBlended3dSpectrum(ctx3d, w, h, history3dRef.current, {
-            palette: waterfallPalette,
-            camera: camera3dRef.current,
-            liveBins: smooth,
-            startBin,
-            endBin,
-            dbMin: -100,
-            dbSpan: 80,
-            liveActive: hardwareConnected,
-            standbyText: '3D Perspective Grid • Connect RTL-SDR to render terrain',
-            passbandCenterRatio: 0.5 + centerOffsetHz / activeSpanHz,
-            passbandWidthRatio: bandwidthHz / activeSpanHz,
-            xLabels: labels3d,
-          });
+        const isInteracting3d =
+          orbitDragRef.current !== null || dragResizeRef.current !== null;
+        const dueForStreamFrame =
+          hardwareConnected && isPlaying && now - last3dDrawTimeRef.current >= 34;
+
+        if (isInteracting3d || needs3dRedrawRef.current || dueForStreamFrame) {
+          const rectW = Math.round(c3d.clientWidth);
+          const rectH = Math.round(c3d.clientHeight);
+          const dpr = rectW * rectH > 240000 ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
+          const targetW = Math.round(rectW * dpr);
+          const targetH = Math.round(rectH * dpr);
+          if (
+            rectW > 10 &&
+            rectH > 10 &&
+            (Math.abs(c3d.width - targetW) > 2 || Math.abs(c3d.height - targetH) > 2)
+          ) {
+            c3d.width = targetW;
+            c3d.height = targetH;
+            canvas3dSizeRef.current = { w: rectW, h: rectH, dpr };
+          }
+          const ctx3d = c3d.getContext('2d');
+          if (ctx3d) {
+            const { w, h, dpr: activeDpr } = canvas3dSizeRef.current;
+            ctx3d.setTransform(activeDpr, 0, 0, activeDpr, 0, 0);
+            const cMhz = centerFreqHz / 1e6;
+            const spMhz = activeSpanHz / 1e6;
+            const labels3d = [
+              `${(cMhz - spMhz * 0.45).toFixed(2)}`,
+              `${(cMhz - spMhz * 0.22).toFixed(2)}`,
+              `${cMhz.toFixed(2)} MHz`,
+              `${(cMhz + spMhz * 0.22).toFixed(2)}`,
+              `${(cMhz + spMhz * 0.45).toFixed(2)}`,
+            ];
+            renderBlended3dSpectrum(ctx3d, w, h, history3dRef.current, {
+              palette: waterfallPalette,
+              camera: camera3dRef.current,
+              liveBins: smooth,
+              startBin,
+              endBin,
+              dbMin: -100,
+              dbSpan: 80,
+              liveActive: hardwareConnected,
+              standbyText: '3D Perspective Grid • Connect RTL-SDR to render terrain',
+              passbandCenterRatio: 0.5 + centerOffsetHz / activeSpanHz,
+              passbandWidthRatio: bandwidthHz / activeSpanHz,
+              xLabels: labels3d,
+            });
+          }
+          needs3dRedrawRef.current = false;
+          last3dDrawTimeRef.current = now;
         }
       }
 
@@ -524,6 +559,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 
   return (
     <section
+      ref={sectionRef}
       style={{ height: dockHeight }}
       className="relative w-full bg-[#F1F5F9] border-t border-[#E2E8F0] px-3 pt-2.5 pb-2 grid grid-cols-12 gap-3 shrink-0 z-30 select-none"
     >
@@ -775,7 +811,10 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                 title="Drag to rotate 3D perspective • Scroll to zoom • Double-click to reset"
                 className="w-full h-full block cursor-grab active:cursor-grabbing rounded-[4px]"
               />
-              <div className="absolute left-2 top-1.5 pointer-events-none px-1.5 py-0.5 rounded bg-slate-900/75 border border-slate-700/70 text-[9.5px] font-mono-tabular text-slate-300">
+              <div
+                ref={hudAngleRef}
+                className="absolute left-2 top-1.5 pointer-events-none px-1.5 py-0.5 rounded bg-slate-900/75 border border-slate-700/70 text-[9.5px] font-mono-tabular text-slate-300"
+              >
                 Az {Math.round((camera3d.yaw * 180) / Math.PI)}° · El{' '}
                 {Math.round((camera3d.pitch * 180) / Math.PI)}° · Drag to rotate
               </div>
