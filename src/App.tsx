@@ -177,7 +177,7 @@ export default function App() {
     audioHpfHz: 300,
     audioLpfHz: 3400,
     audioGainDb: 0,
-    demodEnabled: false,
+    demodEnabled: true,
     volume: 65,
     iqRecorderConnected: false,
     iqRecorderActive: false,
@@ -413,6 +413,25 @@ export default function App() {
     // Only run auto-reconnect once on mount
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Unlock browser Web Audio API on first user gesture when auto-reconnected stream is running
+  useEffect(() => {
+    if (!isPlaying || !hardwareDiagnostics.connected) return;
+    const sink = dspRef.current?.audioSink;
+    if (!sink || sink.getContextState() === 'running') return;
+
+    const unlock = () => {
+      if (dspRef.current?.audioSink.getContextState() !== 'running') {
+        void dspRef.current?.audioSink.ensureStarted();
+      }
+    };
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, [isPlaying, hardwareDiagnostics.connected]);
 
   // Real-Time WebUSB Bulk IQ Pump (starts/stops cleanly with Play/Pause & connection state)
   useEffect(() => {
@@ -656,7 +675,11 @@ export default function App() {
   }, []);
 
   const handleUpdateNodeParams = useCallback((id: string, patch: Partial<DspNodeParams>) => {
-    if (patch.demodEnabled) {
+    if (
+      patch.demodEnabled !== undefined ||
+      patch.volume !== undefined ||
+      patch.audioGainDb !== undefined
+    ) {
       void dspRef.current?.audioSink.ensureStarted();
     }
     setGraph((prev) => ({

@@ -64,7 +64,7 @@ export const DEFAULT_GRAPH_CONFIG: DspGraphConfig = {
       inputs: [{ id: 'iq-in', label: 'IQ In', direction: 'in', signalType: 'iq' }],
       outputs: [{ id: 'audio-out', label: 'Audio Baseband', direction: 'out', signalType: 'audio' }],
       params: {
-        demodEnabled: false,
+        demodEnabled: true,
         deEmphasisUs: 75,
         stereoMode: true,
       },

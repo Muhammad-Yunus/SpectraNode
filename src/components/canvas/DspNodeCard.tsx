@@ -342,7 +342,7 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
   const outputPortTop =
     node.kind === 'rtl_source'
       ? '83%'
-      : node.kind === 'wbfm_demod'
+      : node.kind === 'wbfm_demod' || node.kind === 'nfm_demod' || node.kind === 'am_demod'
       ? '37%'
       : node.kind === 'freq_xlating_fir'
       ? '84%'
@@ -557,10 +557,10 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
             <button
               type="button"
               onClick={() => onUpdateParams(node.id, { demodEnabled: !demodOn })}
-              className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors ${
+              className={`px-2 py-0.5 rounded-[6px] border text-[11px] font-semibold transition-colors cursor-pointer ${
                 demodOn
-                  ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-200'
-                  : 'text-[#0F172A] hover:bg-slate-100'
+                  ? 'bg-emerald-100 border-emerald-300 text-emerald-800 hover:bg-emerald-200'
+                  : 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200'
               }`}
             >
               {demodOn ? 'On' : 'Off'}
@@ -727,10 +727,10 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
             <button
               type="button"
               onClick={() => onUpdateParams(node.id, { demodEnabled: !demodOn })}
-              className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors ${
+              className={`px-2 py-0.5 rounded-[6px] border text-[11px] font-semibold transition-colors cursor-pointer ${
                 demodOn
-                  ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-200'
-                  : 'text-[#0F172A] hover:bg-slate-100'
+                  ? 'bg-emerald-100 border-emerald-300 text-emerald-800 hover:bg-emerald-200'
+                  : 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200'
               }`}
             >
               {demodOn ? 'On' : 'Off'}
@@ -776,10 +776,10 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
             <button
               type="button"
               onClick={() => onUpdateParams(node.id, { demodEnabled: !demodOn })}
-              className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors ${
+              className={`px-2 py-0.5 rounded-[6px] border text-[11px] font-semibold transition-colors cursor-pointer ${
                 demodOn
-                  ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-200'
-                  : 'text-[#0F172A] hover:bg-slate-100'
+                  ? 'bg-emerald-100 border-emerald-300 text-emerald-800 hover:bg-emerald-200'
+                  : 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200'
               }`}
             >
               {demodOn ? 'On' : 'Off'}

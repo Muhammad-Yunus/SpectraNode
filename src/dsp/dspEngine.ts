@@ -367,6 +367,14 @@ export class WebAudioSink {
   private volume = 0.65;
   private muted = true;
 
+  getActualSampleRate(): number {
+    return this.ctx?.sampleRate || 48000;
+  }
+
+  getContextState(): AudioContextState | 'uninitialized' {
+    return this.ctx ? this.ctx.state : 'uninitialized';
+  }
+
   async ensureStarted(): Promise<void> {
     if (typeof window === 'undefined') return;
     try {
@@ -434,8 +442,8 @@ export class WebAudioSink {
       }
     }
 
-    if (enabled && (!this.ctx || this.ctx.state === 'suspended' || this.ctx.state === 'closed')) {
-      void this.ensureStarted();
+    if (enabled && this.ctx && this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
     }
   }
 
@@ -541,6 +549,9 @@ export class DspProcessor {
   private amDcPrevIn = 0;
   private amDcPrevOut = 0;
   private amAudioGain = 1.0;
+  private basebandAudioLpf = 0;
+  private prevBbAudio = 0;
+  private audioSamplePhase = 0;
   private audioHpfPrevIn = 0;
   private audioHpfPrevOut = 0;
   private audioLpfPrevOut = 0;
@@ -557,7 +568,7 @@ export class DspProcessor {
   private readonly workIq = new Float32Array(16384 * 2);
   private readonly decimatedIq = new Float32Array(4096 * 2);
   private readonly mpxBuf = new Float32Array(4096);
-  private readonly audioBuf = new Float32Array(2048);
+  private readonly audioBuf = new Float32Array(4096);
 
   // Shared 60 FPS Telemetry Arrays
   readonly fftDbm = new Float32Array(2048).fill(-105);
@@ -605,6 +616,9 @@ export class DspProcessor {
     this.amDcPrevIn = 0;
     this.amDcPrevOut = 0;
     this.amAudioGain = 1.0;
+    this.basebandAudioLpf = 0;
+    this.prevBbAudio = 0;
+    this.audioSamplePhase = 0;
     this.audioHpfPrevIn = 0;
     this.audioHpfPrevOut = 0;
     this.audioLpfPrevOut = 0;
@@ -860,15 +874,22 @@ export class DspProcessor {
     // Optional Squelch Gate
     const squelched = params.squelchEnabled && peakDbm < params.squelchThresholdDb;
 
-    // 4. Demodulator Stage (WBFM / NFM / AM) -> 48 kHz Audio + MPX/RDS
+    // 4. Demodulator Stage (WBFM / NFM / AM) -> Anti-Aliased Fractional Resampling to AudioContext Rate
     let mpxCount = 0;
     let audioCount = 0;
-    const audioDecim = Math.max(1, Math.round(interRate / 48000));
+    const targetAudioRate = this.audioSink.getActualSampleRate();
+    const phaseStep = targetAudioRate / interRate;
     const hasDeEmph = params.deEmphasisUs > 0;
     const tau = Math.max(1e-6, params.deEmphasisUs * 1e-6);
-    const deEmphAlpha = hasDeEmph ? Math.exp(-1 / (48000 * tau)) : 0;
+    const deEmphAlpha = hasDeEmph ? Math.exp(-1 / (targetAudioRate * tau)) : 0;
     const pilotStep = (2 * Math.PI * 19000) / interRate;
     const nfmGain = params.nfmDeviationHz === 2500 ? 4.2 : 2.4;
+
+    // Baseband anti-aliasing LPF before decimating MPX/envelope to targetAudioRate
+    const bbCutoffHz = params.demodMode === 'wbfm' ? 15000 : 4800;
+    const bbRc = 1 / (2 * Math.PI * bbCutoffHz);
+    const bbAlpha = (1 / interRate) / (bbRc + 1 / interRate);
+    const amDcAlpha = Math.max(0.95, 1 - (2 * Math.PI * 60) / interRate);
 
     if ((params.demodMode !== 'none' || params.rdsConnected) && decimCount > 0 && !squelched) {
       let pilotI = 0;
@@ -895,33 +916,52 @@ export class DspProcessor {
           pilotQ += dPhi * Math.sin(this.pilotPhase);
         }
 
-        if (i % audioDecim === 0 && audioCount < this.audioBuf.length) {
+        if (params.demodMode !== 'none') {
+          let bbRaw = 0;
           if (params.demodMode === 'wbfm') {
-            const rawAudio = Math.max(-1, Math.min(1, dPhi * 0.45));
-            if (hasDeEmph) {
-              this.deEmphPrev = rawAudio * (1 - deEmphAlpha) + this.deEmphPrev * deEmphAlpha;
-            } else {
-              this.deEmphPrev = rawAudio;
-            }
-            this.audioBuf[audioCount++] = this.deEmphPrev * (params.stereoMode ? 1.0 : 0.85);
+            bbRaw = Math.max(-1, Math.min(1, dPhi * 0.58));
           } else if (params.demodMode === 'nfm') {
-            const rawAudio = Math.max(-1, Math.min(1, dPhi * nfmGain));
-            if (hasDeEmph) {
-              this.deEmphPrev = rawAudio * (1 - deEmphAlpha) + this.deEmphPrev * deEmphAlpha;
-            } else {
-              this.deEmphPrev = rawAudio;
-            }
-            this.audioBuf[audioCount++] = this.deEmphPrev;
+            bbRaw = Math.max(-1, Math.min(1, dPhi * nfmGain));
           } else if (params.demodMode === 'am') {
             const mag = Math.sqrt(curI * curI + curQ * curQ);
-            // DC carrier removal (HPF ~60 Hz at 48 kHz)
-            const ac = mag - this.amDcPrevIn + 0.992 * this.amDcPrevOut;
+            const ac = mag - this.amDcPrevIn + amDcAlpha * this.amDcPrevOut;
             this.amDcPrevIn = mag;
             this.amDcPrevOut = Number.isFinite(ac) ? ac : 0;
-            const gained = this.amDcPrevOut * (params.amAgcEnabled ? this.amAudioGain : 1.8);
-            amSqAcc += this.amDcPrevOut * this.amDcPrevOut;
-            this.audioBuf[audioCount++] = Math.max(-1, Math.min(1, gained));
+            bbRaw = this.amDcPrevOut;
           }
+
+          this.basebandAudioLpf += bbAlpha * (bbRaw - this.basebandAudioLpf);
+          if (!Number.isFinite(this.basebandAudioLpf)) this.basebandAudioLpf = 0;
+
+          this.audioSamplePhase += phaseStep;
+          if (this.audioSamplePhase >= 1) {
+            this.audioSamplePhase -= 1;
+            const t = Math.max(0, Math.min(1, 1 - this.audioSamplePhase / Math.max(1e-6, phaseStep)));
+            const interp = this.prevBbAudio + t * (this.basebandAudioLpf - this.prevBbAudio);
+
+            if (audioCount < this.audioBuf.length) {
+              if (params.demodMode === 'wbfm') {
+                if (hasDeEmph) {
+                  this.deEmphPrev = interp * (1 - deEmphAlpha) + this.deEmphPrev * deEmphAlpha;
+                } else {
+                  this.deEmphPrev = interp;
+                }
+                this.audioBuf[audioCount++] = this.deEmphPrev * (params.stereoMode ? 1.0 : 0.9);
+              } else if (params.demodMode === 'nfm') {
+                if (hasDeEmph) {
+                  this.deEmphPrev = interp * (1 - deEmphAlpha) + this.deEmphPrev * deEmphAlpha;
+                } else {
+                  this.deEmphPrev = interp;
+                }
+                this.audioBuf[audioCount++] = this.deEmphPrev;
+              } else if (params.demodMode === 'am') {
+                const gained = interp * (params.amAgcEnabled ? this.amAudioGain : 1.8);
+                amSqAcc += interp * interp;
+                this.audioBuf[audioCount++] = Math.max(-1, Math.min(1, gained));
+              }
+            }
+          }
+          this.prevBbAudio = this.basebandAudioLpf;
         }
       }
 
@@ -941,9 +981,9 @@ export class DspProcessor {
 
     const stereoPilotDetected = params.demodMode === 'wbfm' && this.pilotPowerAcc > 0.018;
 
-    // 4b. Optional 48 kHz Audio Bandpass Filter & Trim Stage
+    // 4b. Optional Audio Bandpass Filter & Trim Stage
     if (params.audioFilterConnected && audioCount > 0) {
-      const fs = 48000;
+      const fs = targetAudioRate;
       const useHpf = params.audioHpfHz > 0;
       const rcHpf = useHpf ? 1 / (2 * Math.PI * params.audioHpfHz) : 0;
       const hpfAlpha = useHpf ? rcHpf / (rcHpf + 1 / fs) : 1;
