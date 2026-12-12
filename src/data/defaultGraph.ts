@@ -175,7 +175,7 @@ export const DEFAULT_GRAPH_CONFIG: DspGraphConfig = {
       sourcePortId: 'audio-out',
       targetNodeId: 'node-fft-waterfall',
       targetPortId: 'sig-in',
-      badgeText: '9.6 kbps',
+      badgeText: '48 kHz Audio',
       badgeTone: 'indigo',
     },
   ],

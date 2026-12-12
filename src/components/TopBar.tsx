@@ -8,9 +8,10 @@ import {
   Search,
   Usb,
 } from 'lucide-react';
-import { getBandLabel, RF_PRESETS } from '../data/defaultGraph';
+import { RF_PRESETS } from '../data/defaultGraph';
 import { R820T_GAIN_STEPS_DB } from '../hardware/rtlsdrWebUsb';
 import { HardwareDiagnostics, PresetConfig } from '../types/dsp';
+import { SdrSharpVfo } from './SdrSharpVfo';
 
 interface TopBarProps {
   centerFreqHz: number;
@@ -56,13 +57,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSaveGraph,
   onLoadGraph,
 }) => {
-  const [freqInput, setFreqInput] = useState((centerFreqHz / 1e6).toFixed(3));
   const [openMenu, setOpenMenu] = useState<'sr' | 'gain' | 'presets' | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    setFreqInput((centerFreqHz / 1e6).toFixed(3));
-  }, [centerFreqHz]);
 
   useEffect(() => {
     const close = () => setOpenMenu(null);
@@ -70,27 +66,6 @@ export const TopBar: React.FC<TopBarProps> = ({
     return () => window.removeEventListener('click', close);
   }, []);
 
-  const commitFreq = () => {
-    const cleaned = freqInput.replace(/[^0-9.]/g, '');
-    const mhz = parseFloat(cleaned);
-    if (!Number.isNaN(mhz) && mhz >= 24 && mhz <= 1766) {
-      onChangeFreqHz(Math.round(mhz * 1e6));
-    } else {
-      setFreqInput((centerFreqHz / 1e6).toFixed(3));
-    }
-  };
-
-  const handleFreqWheel = (e: React.WheelEvent) => {
-    e.preventDefault();
-    const step = e.shiftKey ? 1000000 : 100000;
-    const next = Math.max(
-      24000000,
-      Math.min(1766000000, centerFreqHz + (e.deltaY < 0 ? step : -step))
-    );
-    onChangeFreqHz(next);
-  };
-
-  const bandLabel = getBandLabel(centerFreqHz);
   const srLabel =
     SAMPLE_RATES.find((s) => s.value === sampleRateHz)?.label ||
     `${(sampleRateHz / 1e6).toFixed(2)} MSPS`;
@@ -124,7 +99,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   }
 
   return (
-    <header className="h-[52px] w-full bg-[#FFFFFF] border-b border-[#E2E8F0] px-3 flex items-center justify-between gap-2 z-40 shrink-0">
+    <header className="h-[56px] w-full bg-[#FFFFFF] border-b border-[#E2E8F0] px-3 flex items-center justify-between gap-2 z-40 shrink-0">
       {/* Left Brand + Real Hardware Status Pill */}
       <div className="flex items-center gap-2.5 shrink-0">
         <svg
@@ -166,31 +141,8 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       {/* Center RF & Transport Controls */}
       <div className="flex items-center gap-1.5 shrink-0">
-        {/* Frequency Input + Band Tag */}
-        <div
-          onWheel={handleFreqWheel}
-          title="Enter frequency in MHz (24–1766 MHz) or scroll wheel to tune"
-          className="h-[32px] flex items-center gap-2 px-2.5 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] focus-within:border-blue-400 transition-colors"
-        >
-          <input
-            type="text"
-            value={freqInput}
-            onChange={(e) => setFreqInput(e.target.value)}
-            onBlur={commitFreq}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                commitFreq();
-                (e.target as HTMLInputElement).blur();
-              }
-            }}
-            className="w-[64px] bg-transparent text-[12px] font-semibold text-[#0F172A] font-mono-tabular outline-none"
-            aria-label="Center Frequency MHz"
-          />
-          <span className="text-[11.5px] font-medium text-[#475569] -ml-1.5">MHz</span>
-          <span className="text-[11px] font-medium text-[#64748B] pl-1 border-l border-slate-200 whitespace-nowrap">
-            [{bandLabel}]
-          </span>
-        </div>
+        {/* SDR# 7-Segment Green Per-Digit Frequency Display */}
+        <SdrSharpVfo centerFreqHz={centerFreqHz} onChangeFreqHz={onChangeFreqHz} />
 
         {/* Sample Rate Dropdown */}
         <div className="relative" onClick={(e) => e.stopPropagation()}>

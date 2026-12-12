@@ -44,6 +44,8 @@ interface NodeGraphCanvasProps {
     audioWaveform: Float32Array;
     filterResponseDb: Float32Array;
     fftDbm: Float32Array;
+    filteredFftDbm: Float32Array;
+    audioFftDbm: Float32Array;
     rds: RdsDecodedFrame;
   }>;
   rdsState: RdsDecodedFrame;
@@ -535,33 +537,54 @@ export const NodeGraphCanvas: React.FC<NodeGraphCanvasProps> = ({
         </svg>
 
         <div className="pointer-events-auto">
-          {nodes.map((node) => (
-            <DspNodeCard
-              key={node.id}
-              node={node}
-              selected={selectedNodeId === node.id}
-              highlighted={Boolean(q && node.title.toLowerCase().includes(q))}
-              centerFreqHz={centerFreqHz}
-              bandwidthHz={bandwidthHz}
-              centerOffsetHz={centerOffsetHz}
-              isPlaying={isPlaying}
-              hardwareConnected={hardwareConnected}
-              hardwareDiagnostics={hardwareDiagnostics}
-              dagIssues={dagAnalysis.nodeIssues[node.id]}
-              inputWireCompatibility={inputCompatibilityMap?.get(node.id)}
-              recordedBytes={recordedBytes}
-              onDownloadCu8={onDownloadCu8}
-              onClearCu8={onClearCu8}
-              telemetryRef={telemetryRef}
-              rdsState={rdsState}
-              onSelect={onSelectNode}
-              onDragStart={handleNodeDragStart}
-              onUpdateParams={onUpdateNodeParams}
-              onStartWire={handleStartWire}
-              onCompleteWire={handleCompleteWire}
-              onDeleteNode={onDeleteNode}
-            />
-          ))}
+          {nodes.map((node) => {
+            let fftSourceMode: 'audio' | 'channel_iq' | 'rf_iq' | undefined;
+            if (node.kind === 'fft_waterfall') {
+              const incoming = wires.find(
+                (w) => w.targetNodeId === node.id && !dagAnalysis.invalidWireIds.has(w.id)
+              );
+              const driver = incoming ? nodes.find((n) => n.id === incoming.sourceNodeId) : null;
+              const driverOut = driver?.outputs.find(
+                (o) => !incoming || o.id === incoming.sourcePortId
+              );
+              if (driverOut?.signalType === 'audio') {
+                fftSourceMode = 'audio';
+              } else if (driver?.kind === 'freq_xlating_fir' || driver?.kind === 'squelch') {
+                fftSourceMode = 'channel_iq';
+              } else {
+                fftSourceMode = 'rf_iq';
+              }
+            }
+            return (
+              <DspNodeCard
+                key={node.id}
+                node={node}
+                selected={selectedNodeId === node.id}
+                highlighted={Boolean(q && node.title.toLowerCase().includes(q))}
+                centerFreqHz={centerFreqHz}
+                sampleRateHz={sampleRateHz}
+                bandwidthHz={bandwidthHz}
+                centerOffsetHz={centerOffsetHz}
+                fftSourceMode={fftSourceMode}
+                isPlaying={isPlaying}
+                hardwareConnected={hardwareConnected}
+                hardwareDiagnostics={hardwareDiagnostics}
+                dagIssues={dagAnalysis.nodeIssues[node.id]}
+                inputWireCompatibility={inputCompatibilityMap?.get(node.id)}
+                recordedBytes={recordedBytes}
+                onDownloadCu8={onDownloadCu8}
+                onClearCu8={onClearCu8}
+                telemetryRef={telemetryRef}
+                rdsState={rdsState}
+                onSelect={onSelectNode}
+                onDragStart={handleNodeDragStart}
+                onUpdateParams={onUpdateNodeParams}
+                onStartWire={handleStartWire}
+                onCompleteWire={handleCompleteWire}
+                onDeleteNode={onDeleteNode}
+              />
+            );
+          })}
         </div>
       </div>
 

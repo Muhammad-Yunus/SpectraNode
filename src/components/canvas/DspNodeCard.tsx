@@ -29,8 +29,10 @@ interface DspNodeCardProps {
   selected: boolean;
   highlighted: boolean;
   centerFreqHz: number;
+  sampleRateHz?: number;
   bandwidthHz: number;
   centerOffsetHz: number;
+  fftSourceMode?: 'audio' | 'channel_iq' | 'rf_iq';
   isPlaying: boolean;
   hardwareConnected: boolean;
   hardwareDiagnostics: HardwareDiagnostics;
@@ -40,6 +42,8 @@ interface DspNodeCardProps {
     audioWaveform: Float32Array;
     filterResponseDb: Float32Array;
     fftDbm: Float32Array;
+    filteredFftDbm: Float32Array;
+    audioFftDbm: Float32Array;
     rds: RdsDecodedFrame;
   }>;
   rdsState: RdsDecodedFrame;
@@ -145,8 +149,10 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
   selected,
   highlighted,
   centerFreqHz,
+  sampleRateHz = 2400000,
   bandwidthHz,
   centerOffsetHz,
+  fftSourceMode = 'rf_iq',
   isPlaying,
   hardwareConnected,
   hardwareDiagnostics,
@@ -167,6 +173,16 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
   const theme = CATEGORY_STYLES[node.category];
   const scopeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const waterfallCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    if (node.kind === 'fft_waterfall' && waterfallCanvasRef.current) {
+      const wctx = waterfallCanvasRef.current.getContext('2d');
+      if (wctx) {
+        wctx.fillStyle = '#0F172A';
+        wctx.fillRect(0, 0, waterfallCanvasRef.current.width, waterfallCanvasRef.current.height);
+      }
+    }
+  }, [node.kind, fftSourceMode]);
 
   useEffect(() => {
     let rafId = 0;
@@ -260,7 +276,27 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
             ctx.lineWidth = 1.25;
             ctx.stroke();
           } else if (node.kind === 'fft_waterfall') {
-            const fft = telemetryRef.current.fftDbm;
+            const fft =
+              fftSourceMode === 'audio'
+                ? telemetryRef.current.audioFftDbm
+                : fftSourceMode === 'channel_iq'
+                ? telemetryRef.current.filteredFftDbm
+                : telemetryRef.current.fftDbm;
+            const dbMin = fftSourceMode === 'audio' ? -95 : -100;
+            const dbSpan = fftSourceMode === 'audio' ? 85 : 80;
+            const strokeColor =
+              fftSourceMode === 'audio'
+                ? '#34D399'
+                : fftSourceMode === 'channel_iq'
+                ? '#A78BFA'
+                : '#38BDF8';
+            const fillColor =
+              fftSourceMode === 'audio'
+                ? 'rgba(52, 211, 153, 0.18)'
+                : fftSourceMode === 'channel_iq'
+                ? 'rgba(167, 139, 250, 0.18)'
+                : 'rgba(56, 189, 248, 0.16)';
+
             ctx.beginPath();
             const totalBins = fft.length;
             for (let px = 0; px < w; px++) {
@@ -270,18 +306,18 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
               for (let b = b0 + 1; b <= b1; b++) {
                 if (fft[b] > db) db = fft[b];
               }
-              const norm = Math.max(0, Math.min(1, (db + 100) / 80));
+              const norm = Math.max(0, Math.min(1, (db - dbMin) / dbSpan));
               const y = h - 4 - norm * (h - 10);
               if (px === 0) ctx.moveTo(px, y);
               else ctx.lineTo(px, y);
             }
-            ctx.strokeStyle = '#38BDF8';
+            ctx.strokeStyle = strokeColor;
             ctx.lineWidth = 1.15;
             ctx.stroke();
             ctx.lineTo(w, h);
             ctx.lineTo(0, h);
             ctx.closePath();
-            ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+            ctx.fillStyle = fillColor;
             ctx.fill();
           }
         }
@@ -299,7 +335,14 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
           const w = wf.width;
           const h = wf.height;
           wctx.drawImage(wf, 0, 0, w, h - 1, 0, 1, w, h - 1);
-          const fft = telemetryRef.current.fftDbm;
+          const fft =
+            fftSourceMode === 'audio'
+              ? telemetryRef.current.audioFftDbm
+              : fftSourceMode === 'channel_iq'
+              ? telemetryRef.current.filteredFftDbm
+              : telemetryRef.current.fftDbm;
+          const wfMin = fftSourceMode === 'audio' ? -88 : -95;
+          const wfSpan = fftSourceMode === 'audio' ? 76 : 72;
           const rowImg = wctx.createImageData(w, 1);
           const totalBins = fft.length;
           for (let x = 0; x < w; x++) {
@@ -309,7 +352,7 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
             for (let b = b0 + 1; b <= b1; b++) {
               if (fft[b] > db) db = fft[b];
             }
-            const norm = (db + 95) / 72;
+            const norm = (db - wfMin) / wfSpan;
             const [r, g, b] = viridisRgb(norm);
             const idx = x * 4;
             rowImg.data[idx] = r;
@@ -326,7 +369,7 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
 
     rafId = requestAnimationFrame(renderScope);
     return () => cancelAnimationFrame(rafId);
-  }, [node.kind, isPlaying, hardwareConnected, centerOffsetHz, telemetryRef]);
+  }, [node.kind, isPlaying, hardwareConnected, centerOffsetHz, fftSourceMode, telemetryRef]);
 
   const freqMhzStr = (centerFreqHz / 1e6).toFixed(3);
   const bwHzVal = node.params.bandwidthHz ?? bandwidthHz;
@@ -774,19 +817,62 @@ export const DspNodeCard: React.FC<DspNodeCardProps> = ({
       )}
 
       {node.kind === 'fft_waterfall' && (
-        <div className="bg-[#0F172A] rounded-[8px] p-1 border border-slate-800/80 space-y-1">
-          <canvas
-            ref={scopeCanvasRef}
-            width={204}
-            height={46}
-            className="w-full h-[46px] rounded-[4px] block"
-          />
-          <canvas
-            ref={waterfallCanvasRef}
-            width={204}
-            height={50}
-            className="w-full h-[50px] rounded-[4px] block"
-          />
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between px-0.5 text-[10px]">
+            <span className="text-[#64748B]">Detected Signal</span>
+            <span
+              className={`px-1.5 py-[1px] rounded font-semibold font-mono-tabular border ${
+                fftSourceMode === 'audio'
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : fftSourceMode === 'channel_iq'
+                  ? 'bg-violet-50 text-violet-700 border-violet-200'
+                  : 'bg-sky-50 text-sky-700 border-sky-200'
+              }`}
+            >
+              {fftSourceMode === 'audio'
+                ? 'Audio 0–24 kHz'
+                : fftSourceMode === 'channel_iq'
+                ? 'Channel IQ ±120k'
+                : `RF ${(sampleRateHz / 1e6).toFixed(1)} MHz`}
+            </span>
+          </div>
+          <div className="bg-[#0F172A] rounded-[8px] p-1 border border-slate-800/80 space-y-1">
+            <canvas
+              ref={scopeCanvasRef}
+              width={204}
+              height={46}
+              className="w-full h-[46px] rounded-[4px] block"
+            />
+            <div className="flex items-center justify-between px-1 text-[8.5px] font-mono-tabular text-slate-400">
+              {fftSourceMode === 'audio' ? (
+                <>
+                  <span>0 Hz</span>
+                  <span>6k</span>
+                  <span>12k</span>
+                  <span>18k</span>
+                  <span>24k</span>
+                </>
+              ) : fftSourceMode === 'channel_iq' ? (
+                <>
+                  <span>-120k</span>
+                  <span>0</span>
+                  <span>+120k</span>
+                </>
+              ) : (
+                <>
+                  <span>{((centerFreqHz - sampleRateHz / 2) / 1e6).toFixed(1)}</span>
+                  <span>{(centerFreqHz / 1e6).toFixed(1)} MHz</span>
+                  <span>{((centerFreqHz + sampleRateHz / 2) / 1e6).toFixed(1)}</span>
+                </>
+              )}
+            </div>
+            <canvas
+              ref={waterfallCanvasRef}
+              width={204}
+              height={46}
+              className="w-full h-[46px] rounded-[4px] block"
+            />
+          </div>
         </div>
       )}
 

@@ -112,6 +112,8 @@ export default function App() {
     audioWaveform: dspRef.current.audioWaveform,
     filterResponseDb: dspRef.current.filterResponseDb,
     fftDbm: dspRef.current.fftDbm,
+    filteredFftDbm: dspRef.current.filteredFftDbm,
+    audioFftDbm: dspRef.current.audioFftDbm,
     rds: IDLE_RDS,
   });
 

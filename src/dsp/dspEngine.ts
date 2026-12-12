@@ -94,6 +94,58 @@ export class Radix2FFT {
       outDbm[i] = Math.max(-110, Math.min(-10, dbfs - 10));
     }
   }
+
+  /**
+   * Single-sided real audio spectrum (0 Hz .. Fs/2) into outBins (length N/2)
+   */
+  computeRealAudioSpectrumDb(
+    realRing: Float32Array,
+    ringPtr: number,
+    outBins: Float32Array
+  ): void {
+    const N = this.size;
+    const real = this.real;
+    const imag = this.imag;
+
+    for (let i = 0; i < N; i++) {
+      const rev = this.bitRev[i];
+      const ringIdx = (ringPtr + rev) % N;
+      real[i] = realRing[ringIdx] * this.hannWindow[rev];
+      imag[i] = 0;
+    }
+
+    for (let len = 2; len <= N; len <<= 1) {
+      const half = len >>> 1;
+      const step = N / len;
+      for (let i = 0; i < N; i += len) {
+        for (let j = 0; j < half; j++) {
+          const k = j * step;
+          const cos = this.cosTable[k];
+          const sin = this.sinTable[k];
+          const idx1 = i + j;
+          const idx2 = idx1 + half;
+
+          const tr = real[idx2] * cos - imag[idx2] * sin;
+          const ti = real[idx2] * sin + imag[idx2] * cos;
+
+          real[idx2] = real[idx1] - tr;
+          imag[idx2] = imag[idx1] - ti;
+          real[idx1] += tr;
+          imag[idx1] += ti;
+        }
+      }
+    }
+
+    const halfN = Math.min(outBins.length, N >>> 1);
+    const norm = 2 / (N * 0.5);
+    for (let i = 0; i < halfN; i++) {
+      const re = real[i] * norm;
+      const im = imag[i] * norm;
+      const magSq = re * re + im * im + 1e-12;
+      const dbfs = 10 * Math.log10(magSq);
+      outBins[i] = Math.max(-95, Math.min(-5, dbfs));
+    }
+  }
 }
 
 /**
@@ -514,6 +566,8 @@ export class WebAudioSink {
 
 export interface DspTelemetrySnapshot {
   fftDbm: Float32Array;
+  filteredFftDbm: Float32Array;
+  audioFftDbm: Float32Array;
   iqConstellation: Float32Array;
   rdsConstellation: Float32Array;
   audioWaveform: Float32Array;
@@ -558,6 +612,8 @@ export interface DspRunParams {
  */
 export class DspProcessor {
   readonly fft = new Radix2FFT(2048);
+  readonly channelFft = new Radix2FFT(512);
+  readonly audioFft = new Radix2FFT(1024);
   readonly rdsDecoder = new RdsBasebandDecoder();
   readonly audioSink = new WebAudioSink();
 
@@ -608,9 +664,13 @@ export class DspProcessor {
   private readonly decimatedIq = new Float32Array(16384 * 2);
   private readonly mpxBuf = new Float32Array(16384);
   private readonly audioBuf = new Float32Array(8192);
+  private readonly audioFftRing = new Float32Array(1024);
+  private audioFftRingPtr = 0;
 
   // Shared 60 FPS Telemetry Arrays
   readonly fftDbm = new Float32Array(2048).fill(-105);
+  readonly filteredFftDbm = new Float32Array(512).fill(-105);
+  readonly audioFftDbm = new Float32Array(512).fill(-95);
   readonly iqConstellation = new Float32Array(128 * 2);
   readonly rdsConstellation = new Float32Array(96 * 2);
   readonly audioWaveform = new Float32Array(256);
@@ -666,10 +726,14 @@ export class DspProcessor {
     this.audioLpfPrevOut = 0;
     this.pilotPhase = 0;
     this.pilotPowerAcc = 0;
+    this.audioFftRing.fill(0);
+    this.audioFftRingPtr = 0;
   }
 
   clearTelemetry(): void {
     this.fftDbm.fill(-105);
+    this.filteredFftDbm.fill(-105);
+    this.audioFftDbm.fill(-95);
     this.iqConstellation.fill(0);
     this.rdsConstellation.fill(0);
     this.audioWaveform.fill(0);
@@ -818,10 +882,14 @@ export class DspProcessor {
 
     if (!params.dagCanRun) {
       this.audioWaveform.fill(0);
+      this.audioFftDbm.fill(-95);
+      this.filteredFftDbm.fill(-105);
       this.audioSink.setEnabled(false);
       this.rdsConstellation.fill(0);
       return {
         fftDbm: this.fftDbm,
+        filteredFftDbm: this.filteredFftDbm,
+        audioFftDbm: this.audioFftDbm,
         iqConstellation: this.iqConstellation,
         rdsConstellation: this.rdsConstellation,
         audioWaveform: this.audioWaveform,
@@ -887,6 +955,12 @@ export class DspProcessor {
         }
         this.decimCounter = (this.decimCounter + 1) % decimFactor;
       }
+    }
+
+    if (decimCount >= 64) {
+      this.channelFft.computePowerSpectrumDbm(this.decimatedIq, this.filteredFftDbm, decimCount);
+    } else {
+      this.filteredFftDbm.fill(-105);
     }
 
     // Optional .cu8 IQ Capture Recorder (real 8-bit unsigned IQ serialization)
@@ -1056,12 +1130,26 @@ export class DspProcessor {
       }
     }
 
-    // 5. Web Audio Sink & Oscilloscope Output
+    // 5. Web Audio Sink, Oscilloscope & Real Audio Spectrum (0–24 kHz)
     const audioActive =
       params.demodMode !== 'none' &&
       params.audioSinkConnected &&
       params.demodEnabled &&
       !squelched;
+
+    if (params.demodMode !== 'none' && params.demodEnabled && !squelched && audioCount > 0) {
+      for (let i = 0; i < audioCount; i++) {
+        this.audioFftRing[this.audioFftRingPtr] = this.audioBuf[i];
+        this.audioFftRingPtr = (this.audioFftRingPtr + 1) & 1023;
+      }
+      this.audioFft.computeRealAudioSpectrumDb(
+        this.audioFftRing,
+        this.audioFftRingPtr,
+        this.audioFftDbm
+      );
+    } else {
+      this.audioFftDbm.fill(-95);
+    }
 
     if (audioActive && audioCount > 0) {
       for (let i = 0; i < 256; i++) {
@@ -1101,6 +1189,8 @@ export class DspProcessor {
 
     return {
       fftDbm: this.fftDbm,
+      filteredFftDbm: this.filteredFftDbm,
+      audioFftDbm: this.audioFftDbm,
       iqConstellation: this.iqConstellation,
       rdsConstellation: this.rdsConstellation,
       audioWaveform: this.audioWaveform,
